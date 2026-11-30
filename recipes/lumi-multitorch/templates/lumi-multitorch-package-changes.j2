@@ -1,0 +1,40 @@
+{#- Package changes between two image SBOMs, as Markdown for the release
+    notes. Rendered after the build with scripts/j2render from the JSON of
+    scripts/package_version_diff.py, see post.sh.j2:
+
+    old, new  file names of the compared SBOMs
+    changes   {manager: {changed: [{name, old, new}],
+                         added: [{name, version}],
+                         removed: [{name, version}]}},
+              only the package managers with changes -#}
+
+## Package changes
+
+Comprehensive list of package changes comparing the following releases:
+
+- Old: `{{ old }}`
+- New: `{{ new }}`
+{% for manager, diff in changes.items() %}
+<details>
+<summary>{{ manager.capitalize() }} package changes:
+{%- for kind in ["changed", "added", "removed"] if diff[kind] %}
+{{- "," if not loop.first }} {{ diff[kind] | length }} {{ kind }}
+{%- endfor -%}
+</summary>
+
+| Package | Change | Old | New |
+|---|---|---|---|
+{%- for package in diff.changed %}
+| `{{ package.name }}` | changed | `{{ package.old }}` | `{{ package.new }}` |
+{%- endfor %}
+{%- for package in diff.added %}
+| `{{ package.name }}` | added | | `{{ package.version }}` |
+{%- endfor %}
+{%- for package in diff.removed %}
+| `{{ package.name }}` | removed | `{{ package.version }}` | |
+{%- endfor %}
+
+</details>
+{% else %}
+_No changes detected._
+{%- endfor %}

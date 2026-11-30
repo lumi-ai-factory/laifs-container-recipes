@@ -1,94 +1,68 @@
 #!/usr/bin/env python3
+"""List the package changes between two image SBOMs as JSON.
+
+The SBOMs are the /.sbom.json files of the images, {manager: [{name,
+version}]}, e.g. {"apt": [...], "pip": [...]}. The output has only the package
+managers with changes:
+
+    {"old": "<old SBOM file name>", "new": "<new SBOM file name>",
+     "changes": {"<manager>": {"changed": [{"name", "old", "new"}],
+                               "added": [{"name", "version"}],
+                               "removed": [{"name", "version"}]}}}
+
+Render it as Markdown with a template and scripts/j2render, e.g.
+recipes/lumi-multitorch/templates/lumi-multitorch-package-changes.j2.
+
+Usage: package_version_diff.py old.json new.json
+"""
 
 import json
 import sys
 from pathlib import Path
 
 
-def load_json(path):
+def load_packages(path):
+    """Read an SBOM as {manager: {name: version}}"""
     with open(path, "r") as f:
-        return json.load(f)
+        sbom = json.load(f)
+    return {
+        manager: {p["name"]: p["version"] for p in packages}
+        for manager, packages in sbom.items()
+    }
 
 
-def to_package_map(manager_data):
-    return {pkg["name"]: pkg["version"] for pkg in manager_data}
-
-
-def diff_managers(old_data, new_data):
-    changes_found = False
-    output = []
-
-    all_managers = sorted(set(old_data.keys()) | set(new_data.keys()))
-
-    for manager in all_managers:
-        old_pkgs = to_package_map(old_data.get(manager, []))
-        new_pkgs = to_package_map(new_data.get(manager, []))
-
-        old_names = set(old_pkgs.keys())
-        new_names = set(new_pkgs.keys())
-
-        changed = []
-        added = []
-        removed = []
-
-        for name in sorted(old_names & new_names):
-            if old_pkgs[name] != new_pkgs[name]:
-                changed.append(
-                    f"- `{name}` `{old_pkgs[name]}` -> `{new_pkgs[name]}`"
-                )
-
-        for name in sorted(new_names - old_names):
-            added.append(f"- `{name}` `{new_pkgs[name]}`")
-
-        for name in sorted(old_names - new_names):
-            removed.append(f"- `{name}` `{old_pkgs[name]}`")
-
-        if not (changed or added or removed):
-            continue
-
-        changes_found = True
-        output.append(f"### {manager.capitalize()} package changes\n")
-
-        if changed:
-            output.append("**Changed:**\n")
-            output.extend(changed)
-            output.append("")
-
-        if added:
-            output.append("**Added:**\n")
-            output.extend(added)
-            output.append("")
-
-        if removed:
-            output.append("**Removed:**\n")
-            output.extend(removed)
-            output.append("")
-
-    return changes_found, "\n".join(output)
+def diff_packages(old, new):
+    """Changed, added and removed packages of each manager with changes"""
+    changes = {}
+    for manager in sorted(old.keys() | new.keys()):
+        o, n = old.get(manager, {}), new.get(manager, {})
+        diff = {
+            "changed": [
+                {"name": k, "old": o[k], "new": n[k]}
+                for k in sorted(o.keys() & n.keys())
+                if o[k] != n[k]
+            ],
+            "added": [{"name": k, "version": n[k]} for k in sorted(n.keys() - o.keys())],
+            "removed": [{"name": k, "version": o[k]} for k in sorted(o.keys() - n.keys())],
+        }
+        if any(diff.values()):
+            changes[manager] = diff
+    return changes
 
 
 def main(old_path, new_path):
-    old_data = load_json(old_path)
-    new_data = load_json(new_path)
-
-    changes_found, diff_output = diff_managers(old_data, new_data)
-
-    print(f"## Package changes\n")
-    print("Comprehensive list of package changes comparing the following releases:\n")
-    print(f"- `{Path(old_path).name}`")
-    print(f"- `{Path(new_path).name}`\n")
-
-    if diff_output.strip():
-        print(diff_output)
-    else:
-        print("_No changes detected._")
-
-    sys.exit(0)
+    changes = diff_packages(load_packages(old_path), load_packages(new_path))
+    json.dump(
+        {"old": Path(old_path).name, "new": Path(new_path).name, "changes": changes},
+        sys.stdout,
+        indent=2,
+    )
+    print()
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        print("Usage: python package_version_diff.py old.json new.json")
+        print("Usage: package_version_diff.py old.json new.json", file=sys.stderr)
         sys.exit(1)
 
     main(sys.argv[1], sys.argv[2])

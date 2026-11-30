@@ -1,6 +1,6 @@
 {#- Post-build script of a lumi-multitorch build, included into the recipe
     template. Uses these names defined in the recipe template: release_id,
-    previous_release_id, recipe_base_name and image_build_name(). -#}
+    build_tag, recipe_base_name and image_build_name(). -#}
 #!/bin/bash
 
 # This script is used for executing post-build tasks and should run after
@@ -11,25 +11,64 @@
 # are written by scripts/build-images when the image is built.
 #
 # The script performs these actions:
+# - Finds the previous release from the git tags and fills it in the release
+#   notes.
 # - Adds the package changes since the previous release to the release notes.
 # - Runs the image tests with the test script (<release id>-test.sh) if the
 #   site specific settings (.env) are available.
-# - Creates a SHA256 checksum file for all generated artifacts.
+#
+# The release script writes the checksums of the release's files, after the
+# release notes have been edited.
+
+release_notes="{{release_id}}-release.md"
+
+# Find the previous release: the release tag of this recipe,
+# {{recipe_base_name}}-<digest>-<build tag>, with the latest build tag before
+# this build's. Other tags, such as those of hotfixes, don't match. Comparing
+# build tags gives the same result after this release is tagged, and for
+# lightweight and annotated tags alike. Fetch the tags first with
+# git fetch --tags.
+prev_release_id=$(git -C ../.. tag --list '{{recipe_base_name}}-*' \
+    | grep -E '^{{recipe_base_name}}-[a-z0-9]+-[0-9]{8}_[0-9]{6}$' \
+    | awk -F- -v build_tag='{{build_tag}}' '$NF < build_tag { print $NF, $0 }' \
+    | sort | tail -n 1 | cut -d' ' -f2)
+
+# Fill in the previous release in the release notes, e.g. in the link to the
+# recipe changes since it
+if [ -n "$prev_release_id" ]; then
+    echo "Previous release: $prev_release_id"
+    sed -i "s/<PREVIOUS-RELEASE-ID>/${prev_release_id}/g" "$release_notes"
+else
+    echo "Warning: no previous release tag found, run 'git fetch --tags'?" >&2
+fi
 
 # Add the package changes of the full image since the previous release to the
-# release notes. build-wrapper fills in the previous release ID, and its files
-# are read from the clone of the release artifacts repo in releases/.
-release_notes="{{release_id}}-release.md"
-prev_release_id="{{previous_release_id}}"
+# release notes. The previous release's files are read from the clone of the
+# release artifacts repo in releases/. The changes are saved as JSON
+# (<full image>-changes.json, part of the release) and rendered as Markdown
+# with templates/lumi-multitorch-package-changes.j2.
+changes_file="{{image_build_name("full")}}-changes.json"
 prev_sbom="../../releases/${prev_release_id}/${prev_release_id/#{{recipe_base_name}}-/{{recipe_base_name}}-full-}.json"
 if grep -q '^## Package changes' "$release_notes"; then
     echo "Skipping package changes: already in $release_notes"
+elif [ -z "$prev_release_id" ]; then
+    echo "Skipping package changes: no previous release"
 elif [ ! -f "$prev_sbom" ]; then
     echo "Skipping package changes: $prev_sbom not found, update releases/ with git pull?"
 else
-    printf '\n' >> "$release_notes"
-    python3 ../../scripts/package_version_diff.py \
-        "$prev_sbom" {{image_build_name("full")}}.json >> "$release_notes"
+    # j2render finds the template relative to the current directory, so run
+    # it in the repository root with the absolute path of the changes file.
+    # The release notes are changed only if both steps succeed.
+    build_dir="$PWD"
+    if python3 ../../scripts/package_version_diff.py \
+           "$prev_sbom" {{image_build_name("full")}}.json > "$changes_file" &&
+       changes_md="$(cd ../.. && scripts/j2render \
+           recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-package-changes.j2 \
+           "$build_dir/$changes_file")"; then
+        printf '\n%s\n' "$changes_md" >> "$release_notes"
+    else
+        echo "Error: package changes not added to $release_notes" >&2
+    fi
 fi
 
 # Run image tests if the site specific settings are available, see
