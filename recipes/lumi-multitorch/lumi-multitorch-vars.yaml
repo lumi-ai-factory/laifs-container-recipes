@@ -180,6 +180,8 @@ images:
     template: "torch/Venv_Torch_From_Src"
     components:
       - name: torch
+        title: "PyTorch"
+        note: "from {repo} tag v{version}"
         repo: "https://github.com/pytorch/pytorch"
         version: "2.13.0"
         gpu_arch: *gpu_arch
@@ -200,16 +202,24 @@ images:
       # Triton, TorchAudio and TorchVision from PyTorch's ROCm 7.2 wheel index.
       # The Triton version is the one PyTorch pins in .ci/docker/triton_version.txt.
       - name: triton
+        title: "Triton"
+        note: "PyTorch's ROCm build, pip package {package}, from {pip_url}"
         package: "triton-rocm"
         version: "3.7.1"
         pip_url: "https://download.pytorch.org/whl/rocm7.2/"
       - name: torchaudio
+        title: "TorchAudio"
+        note: "PyTorch's ROCm build, from {pip_url}"
         version: "2.11.0"
         pip_url: "https://download.pytorch.org/whl/rocm7.2/"
       - name: torchcodec
+        title: "TorchCodec"
+        note: "PyTorch's CPU build, from {pip_url}"
         version: "0.17.0"
         pip_url: "https://download.pytorch.org/whl/cpu/"
       - name: torchvision
+        title: "TorchVision"
+        note: "PyTorch's ROCm build, from {pip_url}"
         version: "0.28.0"
         pip_url: "https://download.pytorch.org/whl/rocm7.2/"
       # - name: fake-triton
