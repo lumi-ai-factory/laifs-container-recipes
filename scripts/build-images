@@ -15,7 +15,8 @@ log() {
 }
 
 usage() {
-    echo "Usage build-images <build|dump|commands> <recipe file> <target directory>"
+    echo "Usage: build-images build <recipe file> <target directory>"
+    echo "       build-images <dump|commands> <recipe file> [target directory]"
     exit 1
 }
 
@@ -564,6 +565,13 @@ main() {
     RECIPE_FILE=$2
     if [ ! -f "$RECIPE_FILE" ]; then
         echo "Error: Recipe file '$RECIPE_FILE' not found or not a file."
+        usage
+    fi
+
+    # The build writes its files to the target directory, so it's required.
+    # Without it, the files would be written to /.
+    if [ "$ACTION" == "build" ] && [ "$#" -ne 3 ]; then
+        echo "Error: build needs a target directory."
         usage
     fi
 
