@@ -78,6 +78,3 @@ if [ -f "${LAIFS_ENV_FILE:-../../.env}" ]; then
 else
     echo "Skipping image tests: create .env from .env.example and run {{release_id}}-test.sh"
 fi
-
-# Checksum all files created so far
-sha256sum {{recipe_base_name}}* > {{release_id}}.sha256
