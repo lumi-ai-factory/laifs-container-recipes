@@ -31,6 +31,12 @@ RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
   # Keep downloaded packages in the apt cache mount during this step
   mv /etc/apt/apt.conf.d/docker-clean /etc/apt/docker-clean.disabled; \
   apt-get update; \
+  #
+  # Upgrade the packages of the Ubuntu image to their latest versions, e.g.
+  # for security updates released after the image. unminimize also runs
+  # apt-get upgrade on a minimized image, but only as a side effect.
+  apt-get -y upgrade; \
+  #
   yes | unminimize; \
   apt-get -y --no-install-recommends install man locales ${BASE_APT_PACKAGES}; \
   mv /etc/apt/docker-clean.disabled /etc/apt/apt.conf.d/docker-clean
@@ -81,6 +87,19 @@ RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
     "path-include=/opt/rocm*/lib/hipblaslt/library/*${ROCM_GPU_ARCH}*" \
     "path-include=/opt/rocm*/share/miopen/db/*${ROCM_GPU_ARCH}*" \
     > /etc/dpkg/dpkg.cfg.d/rocm-${ROCM_GPU_ARCH}-only; \
+  #
+  # Leave out composable_kernel's prebuilt kernel libraries
+  # (libdevice_{conv,gemm,reduction,contraction,other}_operations.a, 4.6 GB
+  # for all GPUs), which composablekernel-dev installs as a dependency of
+  # rocm-libs. They're only for compiling programs against composable_kernel's
+  # device instances. MIOpen has its kernels compiled in, PyTorch is built
+  # without composable_kernel, and xFormers, Flash Attention and vLLM build
+  # their own copies. Its headers and CMake files are kept, but a CMake
+  # project using the composable_kernel::device_*_operations targets fails.
+  #
+  printf '%s\n' \
+    'path-exclude=/opt/rocm*/lib/libdevice_*_operations.a' \
+    > /etc/dpkg/dpkg.cfg.d/rocm-no-ck-instances; \
   #
   # Install ROCm packages
   #
