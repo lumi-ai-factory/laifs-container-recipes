@@ -256,6 +256,8 @@ images:
           - h5py
           - huggingface-hub
           - jupyter
+          # Loads compute kernels from the Hugging Face Hub. Transformers needs it e.g. for FP8 checkpoints.
+          - kernels
           - lightning
           - marimo
           - matplotlib
