@@ -228,8 +228,8 @@ images:
 #
 # ubuntu-rocm-libfabric-mpich-torch-full
 #
-  multi:
-    template: "multi/Rocm_Multipurpose"
+  full:
+    template: "full/Rocm_Multipurpose"
     components:
       # Image-wide GPU architecture, parallel compile jobs and the extra
       # Ubuntu and Python packages

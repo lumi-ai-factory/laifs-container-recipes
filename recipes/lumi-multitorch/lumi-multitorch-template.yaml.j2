@@ -114,7 +114,7 @@ desc: |
     {{ component_list("libfabric") | indent(4) }}
     {{ component_list("mpich") | indent(4) }}
     {{ component_list("torch") | indent(4) }}
-    {{ component_list("multi") | indent(4) }}
+    {{ component_list("full") | indent(4) }}
 
   And these packages from PyPI:
     {%- for pkg in comps.full.pip_packages %}
@@ -273,16 +273,16 @@ steps:
       Base image: {{image_build_name("torch")}}<br>
       GPU architectures: {{comps.full.gpu_arch}}<br>
       Components:
-        {{ component_list("multi") | indent(8) }}
+        {{ component_list("full") | indent(8) }}
 
       Additional Python packages from PyPI:
         {%- for pkg in comps.full.pip_packages %}
         - {{pkg}}
         {%- endfor %}
 
-    template: {{ images.multi.template }}
+    template: {{ images.full.template }}
     env:
-      {{- component_env("multi") }}
+      {{- component_env("full") }}
     export:
       def:
 
