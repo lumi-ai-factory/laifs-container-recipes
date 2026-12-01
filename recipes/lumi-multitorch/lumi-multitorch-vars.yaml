@@ -185,11 +185,6 @@ images:
         repo: "https://github.com/pytorch/pytorch"
         version: "2.13.0"
         gpu_arch: *gpu_arch
-        # patches:
-        #   - "https://github.com/viahlgre/pytorch/commit/f0374f296279f6fbdb3437a144b226521d00b788.patch" # Disabled for PyTorch 2.13
-        pip_packages:
-          - mkl-include
-          - mkl-static
         apt_packages:
           - ccache
           - libjpeg-dev
