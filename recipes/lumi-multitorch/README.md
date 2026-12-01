@@ -3,14 +3,14 @@
 The LUMI AI Factory container images: six images for the LUMI supercomputer,
 each built on the previous one.
 
-| Image | Adds |
-|---|---|
-| `rocm` | ROCm on Ubuntu |
-| `libfabric` | libfabric with Slingshot (CXI) support |
-| `mpich` | MPICH with GPU support, the AWS-OFI-NCCL plugin for RCCL, RCCL tests and OSU benchmarks |
-| `torch` | PyTorch, built from source, with Triton, TorchAudio, TorchCodec and TorchVision |
-| `full` | A selection of AI and ML libraries |
-| `plus` | Experimental software, not for production use |
+| Image | Adds | Containerfile template |
+|---|---|---|
+| `rocm` | ROCm on Ubuntu | [rocm/Ubuntu2404_Rocm7](../../containerfiles/rocm/Ubuntu2404_Rocm7) |
+| `libfabric` | libfabric with Slingshot (CXI) support | [libfabric/Ubuntu_Rocm_Slingshot](../../containerfiles/libfabric/Ubuntu_Rocm_Slingshot) |
+| `mpich` | MPICH with GPU support, the AWS-OFI-NCCL plugin for RCCL, RCCL tests and OSU benchmarks | [mpich/Ubuntu_Rocm_Slingshot](../../containerfiles/mpich/Ubuntu_Rocm_Slingshot) |
+| `torch` | PyTorch, built from source, with Triton, TorchAudio, TorchCodec and TorchVision | [torch/Venv_Torch_From_Src](../../containerfiles/torch/Venv_Torch_From_Src) |
+| `full` | A selection of AI and ML libraries, some built from source for the MI250X GPUs | [full/Rocm_Multipurpose](../../containerfiles/full/Rocm_Multipurpose) |
+| `plus` | Experimental software, not for production use | [plus/Plus](../../containerfiles/plus/Plus) |
 
 The versions are in [lumi-multitorch-vars.yaml](lumi-multitorch-vars.yaml).
 The README of each release lists them in detail.
@@ -22,17 +22,18 @@ The README of each release lists them in detail.
 | `lumi-multitorch-template.yaml.j2` | Recipe template |
 | `lumi-multitorch-vars.yaml` | Software versions and build settings, see [Variables](#variables), and where releases are published |
 | `lumi-multitorch-readme.j2` | Template of the release README |
-| `files/post.sh.j2`, `files/test.sh.j2`, `files/release.sh.j2` | Templates of the post-build, test and release scripts, included in the recipe |
+| `files/post.sh.j2`, `files/test.sh.j2`, `files/push.sh.j2`, `files/release.sh.j2` | Templates of the post-build, test, push and release scripts, included in the recipe, see [Releasing](#releasing) |
 | `templates/lumi-multitorch-package-changes.j2` | Template of the package changes in the release notes, rendered by the post-build script |
 
 ## Variables
 
-In the vars file, each image has a Containerfile template (`template`, a
-path under [containerfiles/](../../containerfiles/)) and a list of
-components. Each field of a component becomes a build ARG
+In the vars file, the images are under `images:`, by their names. Each has
+a Containerfile template (`template`, a path under
+[containerfiles/](../../containerfiles/), in a directory named after the
+image) and a list of components. Each field of a component becomes a build ARG
 `<NAME>_<FIELD>` of the image, for example `version` of `triton` becomes
 `TRITON_VERSION` in the torch image's template,
-[containerfiles/torch/Venv_Torch_From_Src](../../containerfiles/torch/Venv_Torch_From_Src#L52).
+[containerfiles/torch/Venv_Torch_From_Src](../../containerfiles/torch/Venv_Torch_From_Src#L51).
 A few fields only document the component in the READMEs and aren't passed
 to the build:
 
@@ -45,6 +46,17 @@ to the build:
 A component is listed as `<title> <version> (<note>)`, for example
 "Triton 3.7.1 (PyTorch's ROCm build, pip package triton-rocm, from
 https://download.pytorch.org/whl/rocm7.2/)".
+
+Component names are unique across the images: the template finds a
+component by its name alone (`comps.<name>`), and the build ARGs are named
+after it. An image and a component can share a name, for example the `full`
+image and its `full` component, which has the settings of the whole image:
+
+| Field of `full` | Use |
+|---|---|
+| `gpu_arch` | GPU architecture of the packages built from source |
+| `max_jobs` | Parallel compile jobs of those builds, empty for one per CPU core |
+| `apt_packages`, `pip_packages` | Extra Ubuntu and Python packages |
 
 ## Names
 
@@ -196,9 +208,9 @@ the **admin**, which has the SSH access to LUMI and the GitHub permissions.
    bash <release>-release.sh
    ```
    This:
-   - stops before publishing anything if the previous release isn't filled
-     in the release notes, or if an image's build tag isn't on Docker Hub,
-     i.e. the push script hasn't run;
+   - stops before publishing anything if the previous release or the
+     package changes aren't filled in the release notes, or if an image's
+     build tag isn't on Docker Hub, i.e. the push script hasn't run;
    - writes the checksums of the files to publish to `<release>.sha256`, so
      that they include the edited release notes and the test results;
    - uploads the SIF images and the other files to the release directory on
