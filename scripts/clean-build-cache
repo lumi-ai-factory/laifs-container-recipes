@@ -1,0 +1,154 @@
+#!/bin/bash
+#
+# Remove the Podman and Apptainer caches of the image builds, so that the
+# next build starts from scratch, e.g. for an official release: no image or
+# cached build step (such as apt-get install) of an earlier build is reused.
+#
+# Usage: scripts/clean-build-cache [-n] [-y] [-k]
+#
+#   -n, --dry-run      show what would be removed, without removing anything
+#   -y, --yes          don't ask for confirmation, e.g. in CI
+#   -k, --keep-mounts  keep the cache mounts (RUN --mount=type=cache), such as
+#                      ccache, which don't change the result but make
+#                      builds that compile from source much faster
+#
+# Removes, for the current account:
+#   - all Podman images, containers and cached build steps (podman system
+#     reset), including those of other projects and of builds not released
+#     yet
+#   - the cache mounts (buildah prune), unless -k is given
+#   - Apptainer's cache of image layers (apptainer cache clean)
+#   - tmp/apptainer, Apptainer's temp dir for large images, see build-images
+#
+# Refuses to run while an image build or SIF export is running. Run it in
+# the repository root.
+
+usage() {
+    echo "Usage: scripts/clean-build-cache [-n|--dry-run] [-y|--yes] [-k|--keep-mounts]" >&2
+    exit 1
+}
+
+main() {
+    set -euo pipefail
+
+    local dry_run="" yes="" keep_mounts=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -n|--dry-run) dry_run=1 ;;
+            -y|--yes) yes=1 ;;
+            -k|--keep-mounts) keep_mounts=1 ;;
+            *) usage ;;
+        esac
+        shift
+    done
+
+    if [ ! -d scripts ] || [ ! -d recipes ]; then
+        echo "Error: run this in the repository root" >&2
+        exit 1
+    fi
+
+    # Same location as in podman-cache-stats
+    local cache_root="/var/tmp/buildah-cache-$(id -u)"
+    local apptainer_tmp="tmp/apptainer"
+
+    # Clearing the caches during a build would break it. Match only command
+    # lines that start with the program, not others that mention it.
+    local running
+    running=$(pgrep -u "$(id -u)" -a -f \
+        '^([^ ]*/)?(podman|buildah|apptainer) build( |$)|^([^ ]*/)?bash ([^ ]*/)?build-images build( |$)' \
+        || true)
+    if [ -n "$running" ]; then
+        echo "Error: a build is running, not removing anything:" >&2
+        echo "$running" | sed 's/^/    /' >&2
+        exit 1
+    fi
+
+    show "Podman storage (podman system reset)"
+    podman system df | sed 's/^/    /'
+    warn_unreleased_images
+
+    if [ -n "$keep_mounts" ]; then
+        show "Cache mounts: kept (-k)"
+    else
+        show "Cache mounts (buildah prune)"
+        scripts/podman-cache-stats | sed 's/^/    /'
+    fi
+
+    show "Apptainer cache (apptainer cache clean)"
+    apptainer cache list | sed 's/^/    /'
+
+    show "Apptainer temp dir ($apptainer_tmp)"
+    if [ -d "$apptainer_tmp" ]; then
+        echo "    $(du -sh "$apptainer_tmp" 2>/dev/null | cut -f1)"
+    else
+        echo "    doesn't exist"
+    fi
+
+    echo
+    if [ -n "$dry_run" ]; then
+        echo "Dry run, nothing removed"
+        exit 0
+    fi
+    if [ -z "$yes" ]; then
+        read -rp "Remove all of the above? [y/N] " answer
+        [[ "$answer" == [yY] ]] || { echo "Nothing removed"; exit 1; }
+    fi
+
+    # podman system reset may also remove the cache mounts, so move them out
+    # of the way to keep them
+    if [ -n "$keep_mounts" ] && [ -d "$cache_root" ]; then
+        mv "$cache_root" "$cache_root.keep"
+        trap 'mv "$cache_root.keep" "$cache_root"' EXIT
+    fi
+
+    show "Removing Podman images, containers and cached build steps"
+    podman system reset -f
+
+    if [ -n "$keep_mounts" ]; then
+        if [ -d "$cache_root.keep" ]; then
+            rm -rf "$cache_root"
+            mv "$cache_root.keep" "$cache_root"
+            trap - EXIT
+        fi
+    else
+        show "Removing cache mounts"
+        buildah prune --force
+    fi
+
+    show "Removing Apptainer cache"
+    apptainer cache clean --force
+
+    show "Removing $apptainer_tmp"
+    rm -rf "$apptainer_tmp"
+
+    echo
+    echo "Done"
+}
+
+# Print a section heading
+show() {
+    echo
+    echo "=== $1"
+}
+
+# List the local images whose build tag is newer than the latest release tag
+# of this repository: probably builds that aren't released yet
+warn_unreleased_images() {
+    local latest_tag latest_build_tag images
+    latest_tag=$(git tag --list | grep -E -- '-[0-9]{8}_[0-9]{6}$' \
+        | awk -F- '{ print $NF, $0 }' | sort | tail -n 1 | cut -d' ' -f2 || true)
+    [ -n "$latest_tag" ] || return 0
+    latest_build_tag="${latest_tag##*-}"
+
+    images=$(podman images --format '{{.Repository}}:{{.Tag}}' \
+        | awk -F: -v latest="$latest_build_tag" \
+            '$NF ~ /^[0-9]{8}_[0-9]{6}$/ && $NF > latest' | sort || true)
+    if [ -n "$images" ]; then
+        echo
+        echo "    Warning: built after the latest release ($latest_tag),"
+        echo "    probably not released yet:"
+        echo "$images" | sed 's/^/        /'
+    fi
+}
+
+main "$@"
