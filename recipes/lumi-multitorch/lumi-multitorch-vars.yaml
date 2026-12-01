@@ -352,5 +352,5 @@ images:
       - name: transformer-engine
         title: "Transformer Engine"
         repo: "https://github.com/ROCm/TransformerEngine"
-        commit: "130099c" # v2.17 ROCm
+        commit: "5035366" # v2.19 ROCm
         gpu_arch: *gpu_arch
