@@ -170,7 +170,7 @@ images:
       - name: osu
         title: "OSU Micro-Benchmarks"
         source: "https://mvapich.cse.ohio-state.edu/download/mvapich"
-        version: "7.5.2" # Latest version as of 2026-07-13
+        version: "7.5.3" # Latest version as of 2026-11-30
       - name: rccl-tests
         title: "RCCL Tests"
         repo: "https://github.com/ROCm/rocm-systems"
