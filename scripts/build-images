@@ -420,6 +420,10 @@ build_image() {
         # built on top of it and the post-build scripts can refer to it.
         podman tag "${STEP['EXISTING_IMAGE']}" "${STEP['IMAGE_NAME']}:${STEP['IMAGE_TAG']}" "${STEP['IMAGE_NAME']}:latest"
         log "*** Tagged ${STEP['EXISTING_IMAGE']} as ${STEP['IMAGE_NAME']}:${STEP['IMAGE_TAG']} and ${STEP['IMAGE_NAME']}:latest"
+
+        # The SBOM is in the reused image, so the build directory has the
+        # SBOM of every image, e.g. for the package changes of a release
+        save_sbom "${STEP['IMAGE_NAME']}" "${STEP['IMAGE_TAG']}"
         return
     fi
 
