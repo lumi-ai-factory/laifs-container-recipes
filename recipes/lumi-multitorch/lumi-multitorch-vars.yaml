@@ -106,6 +106,10 @@ images:
   libfabric:
     template: "libfabric/Ubuntu_Rocm_Slingshot"
     components:
+      # User tools of the libfabric image, installed in its base stage.
+      - name: libfabric-extra
+        apt_packages:
+          - strace
       - name: cassini-headers
         title: "Cassini headers"
         source: "https://github.com/HewlettPackard/shs-cassini-headers"
