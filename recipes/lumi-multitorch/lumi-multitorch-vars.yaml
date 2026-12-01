@@ -231,14 +231,20 @@ images:
   multi:
     template: "multi/Rocm_Multipurpose"
     components:
-      # Image-wide GPU architecture and the extra Ubuntu and Python packages
+      # Image-wide GPU architecture, parallel compile jobs and the extra
+      # Ubuntu and Python packages
       - name: full
         gpu_arch: *gpu_arch
+        # Parallel compile jobs of the package builds, empty for one per CPU
+        # core. Set here, so that the build doesn't warn about a missing
+        # FULL_MAX_JOBS build argument.
+        max_jobs: ""
         apt_packages:
           # DeepSpeed
           - libaio-dev
           - libaio1t64
-          # Ultralytics dependencies
+          # Audio and video decoding: FFmpeg's command and libraries, used
+          # by torchcodec, torchaudio, vLLM's audio support and Ultralytics
           - ffmpeg
           # vLLM build
           - apt-transport-https
@@ -266,32 +272,33 @@ images:
           - numba
           - pandas
           - peft
+          # Ray: runs vLLM across several nodes. Extras: its dashboard and
+          # py-spy (default), Ray Train and Ray Tune.
+          - "ray[default,train,tune]"
           - scipy
           - sentence-transformers
           - sentencepiece
           - tensorboard
           - trl
           - ultralytics-opencv-headless
-      # Python packages needed for building the packages below
-      - name: build
-        pip_packages:
-          # DeepSpeed OPS build
-          # - impi-devel
-          # - oneccl-devel
-          # Flash-attention build
-          # - ninja
-          # - packaging
-          # Megatron-LM
+          # Megatron-LM: its "training" extra (flask-restful, omegaconf,
+          # wandb; the others are installed already), tensorstore from its
+          # "dev" extra, and nltk for splitting text into sentences in its
+          # data preprocessing tools
           - flask-restful
           - nltk
-          - pybind11
-          - pynvml
+          - omegaconf
           - tensorstore
           - wandb
-          - wrapt
-          - zarr
-          # vLLM build
-          # - jinja2
+      # Python packages needed for building the packages below, which are
+      # built without build isolation. The others they need come with the
+      # torch image: cmake, ninja, packaging, setuptools, wheel (PyTorch's
+      # build requirements) and jinja2 (a PyTorch dependency).
+      - name: build
+        pip_packages:
+          # Megatron-LM (helpers_cpp)
+          - pybind11
+          # vLLM
           - setuptools_rust
           - setuptools_scm
       # - name: wretag
