@@ -22,7 +22,7 @@ main() {
             local recipe
             recipe=$(basename "$1")
             local recipe_dir="recipes/$recipe"
-            TEMPLATE="$recipe_dir/$recipe-template.yaml"
+            TEMPLATE="$recipe_dir/$recipe-template.yaml.j2"
             VARS="$recipe_dir/$recipe-vars.yaml"
             README_J2="$recipe_dir/$recipe-readme.j2"
             [[ -f "$README_J2" ]] || README_J2=""

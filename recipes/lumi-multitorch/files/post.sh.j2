@@ -13,7 +13,8 @@
 # The script performs these actions:
 # - Finds the previous release from the git tags and fills it in the release
 #   notes.
-# - Adds the package changes since the previous release to the release notes.
+# - Fills in the package changes since the previous release in the release
+#   notes, in place of the <PACKAGE-CHANGES> line.
 # - Runs the image tests with the test script (<release id>-test.sh) if the
 #   site specific settings (.env) are available.
 #
@@ -42,17 +43,19 @@ else
     echo "Warning: no previous release tag found, run 'git fetch --tags'?" >&2
 fi
 
-# Add the package changes of the full image since the previous release to the
-# release notes. The previous release's files are read from the clone of the
-# release artifacts repo in releases/. The changes are saved as JSON
-# (<full image>-changes.json, part of the release) and rendered as Markdown
-# with templates/lumi-multitorch-package-changes.j2.
+# Replace the <PACKAGE-CHANGES> line of the release notes with the package
+# changes of the full image since the previous release. The previous
+# release's files are read from the clone of the release artifacts repo in
+# releases/. The changes are saved as JSON (<full image>-changes.json, part
+# of the release) and rendered as Markdown with
+# templates/lumi-multitorch-package-changes.j2. If they can't be added, the
+# placeholder stays, so that running this script again fills it in.
 changes_file="{{image_build_name("full")}}-changes.json"
 prev_sbom="../../releases/${prev_release_id}/${prev_release_id/#{{recipe_base_name}}-/{{recipe_base_name}}-full-}.json"
-if grep -q '^## Package changes' "$release_notes"; then
-    echo "Skipping package changes: already in $release_notes"
+if ! grep -qx '<PACKAGE-CHANGES>' "$release_notes"; then
+    echo "Skipping package changes: no <PACKAGE-CHANGES> line in $release_notes, already filled in?"
 elif [ -z "$prev_release_id" ]; then
-    echo "Skipping package changes: no previous release"
+    echo "Skipping package changes: no previous release. For the first release, remove the <PACKAGE-CHANGES> line from $release_notes"
 elif [ ! -f "$prev_sbom" ]; then
     echo "Skipping package changes: $prev_sbom not found, update releases/ with git pull?"
 else
@@ -60,15 +63,18 @@ else
     # it in the repository root with the absolute path of the changes file.
     # The release notes are changed only if both steps succeed.
     build_dir="$PWD"
+    changes_md="$(mktemp)"
     if python3 ../../scripts/package_version_diff.py \
            "$prev_sbom" {{image_build_name("full")}}.json > "$changes_file" &&
-       changes_md="$(cd ../.. && scripts/j2render \
+       (cd ../.. && scripts/j2render \
            recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-package-changes.j2 \
-           "$build_dir/$changes_file")"; then
-        printf '\n%s\n' "$changes_md" >> "$release_notes"
+           "$build_dir/$changes_file") > "$changes_md"; then
+        sed -i -e "/^<PACKAGE-CHANGES>\$/{r $changes_md" -e 'd}' "$release_notes"
+        echo "Package changes added to $release_notes"
     else
         echo "Error: package changes not added to $release_notes" >&2
     fi
+    rm -f "$changes_md"
 fi
 
 # Run image tests if the site specific settings are available, see

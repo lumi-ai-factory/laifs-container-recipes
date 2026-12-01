@@ -3,10 +3,13 @@
     scripts/package_version_diff.py, see post.sh.j2:
 
     old, new  file names of the compared SBOMs
-    changes   {manager: {changed: [{name, old, new}],
-                         added: [{name, version}],
-                         removed: [{name, version}]}},
-              only the package managers with changes -#}
+    changes   {manager: {added: [{name, version}],
+                         removed: [{name, version}],
+                         changed: [{name, old, new}]}},
+              only the package managers with changes
+
+    The tables list the added packages (+) first, then the removed (-) and
+    the changed (->) ones. -#}
 
 ## Package changes
 
@@ -17,21 +20,21 @@ Comprehensive list of package changes comparing the following releases:
 {% for manager, diff in changes.items() %}
 <details>
 <summary>{{ manager.capitalize() }} package changes:
-{%- for kind in ["changed", "added", "removed"] if diff[kind] %}
-{{- "," if not loop.first }} {{ diff[kind] | length }} {{ kind }}
+{%- for kind, symbol in [("added", "+"), ("removed", "-"), ("changed", "->")] if diff[kind] %}
+{{- "," if not loop.first }} {{ diff[kind] | length }} {{ kind }} (<code>{{ symbol | e }}</code>)
 {%- endfor -%}
 </summary>
 
-| Package | Change | Old | New |
+| Package | Old | Change | New |
 |---|---|---|---|
-{%- for package in diff.changed %}
-| `{{ package.name }}` | changed | `{{ package.old }}` | `{{ package.new }}` |
-{%- endfor %}
 {%- for package in diff.added %}
-| `{{ package.name }}` | added | | `{{ package.version }}` |
+| `{{ package.name }}` | | `+` | `{{ package.version }}` |
 {%- endfor %}
 {%- for package in diff.removed %}
-| `{{ package.name }}` | removed | `{{ package.version }}` | |
+| `{{ package.name }}` | `{{ package.version }}` | `-` | |
+{%- endfor %}
+{%- for package in diff.changed %}
+| `{{ package.name }}` | `{{ package.old }}` | `->` | `{{ package.new }}` |
 {%- endfor %}
 
 </details>

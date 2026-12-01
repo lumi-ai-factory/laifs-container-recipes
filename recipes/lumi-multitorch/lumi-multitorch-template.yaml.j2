@@ -16,7 +16,8 @@
 {%- set recipe_full_name = recipe_base_name ~ '-' ~ software_digest -%}
 {%- set release_id = recipe_base_name ~ '-' ~ software_digest ~ '-' ~ build_tag -%}
 {#- The post-build script (post.sh) replaces this placeholder in the release
-    notes with the previous release tag of the recipe -#}
+    notes with the previous release tag of the recipe, and the
+    <PACKAGE-CHANGES> line with the package changes since that release -#}
 {%- set previous_release_id = '<PREVIOUS-RELEASE-ID>' -%}
 {#- release_registry_host and release_registry_namespace come from the vars file -#}
 {%- set release_registry = release_registry_namespace ~ "/" ~ recipe_base_name -%}
@@ -63,7 +64,8 @@ desc: |
   supercomputer, developed by the LUMI AI Factory. The images are built from
   public recipes, and all build artifacts are public: the recipe, the
   Containerfiles, the build logs and the images themselves. They are available
-  as SIF images on LUMI and as OCI images on Docker Hub.
+  as SIF images on LUMI and as OCI images on
+  [Docker Hub](https://hub.docker.com/r/{{release_registry}}).
 
   ### Using the images
 
@@ -84,7 +86,8 @@ desc: |
   | Image | This build | Latest build of this digest | Latest build |
   |---|---|---|---|
   {%- for type in image_variants | reverse %}
-  | {{ type }} | `{{ type }}-{{software_digest}}-{{build_tag}}` | `{{ type }}-{{software_digest}}` | `{{ type }}` |
+  {%- set tag = type ~ '-' ~ software_digest ~ '-' ~ build_tag %}
+  | {{ type }} | [`{{ tag }}`](https://hub.docker.com/r/{{release_registry}}/tags?name={{ tag }}) | `{{ type }}-{{software_digest}}` | `{{ type }}` |
   {%- endfor %}
 
   For example: `docker pull {{image_registry_name("full")}}`
@@ -162,6 +165,11 @@ desc: |
   come from the Ubuntu repositories, from PyPI, from upstream repositories
   (such as AMD's ROCm repository and the PyTorch project's repository), or
   are built during the image build and installed as packages.
+
+  The images support only the GPU architecture of LUMI's GPUs,
+  {{comps.rocm.gpu_arch}} (AMD Instinct MI250X). To keep them smaller, some
+  files that only work on other GPUs are left out of the installed packages.
+  The Containerfiles show which files.
 
 steps:
   - name: {{image_digest_name("rocm")}}
@@ -318,6 +326,8 @@ files:
 
       ## Other changes
 
+      <PACKAGE-CHANGES>
+
   - name: "{{release_id}}-post.sh"
     desc: "Script for performing post-build actions"
     content: |
@@ -327,6 +337,11 @@ files:
     desc: "Script for running the image tests"
     content: |
       {% filter indent(6) %}{% include "recipes/lumi-multitorch/files/test.sh.j2" %}{% endfilter %}
+
+  - name: "{{release_id}}-push.sh"
+    desc: "Script for pushing the images to the registry, run by the account that built them"
+    content: |
+      {% filter indent(6) %}{% include "recipes/lumi-multitorch/files/push.sh.j2" %}{% endfilter %}
 
   - name: "{{release_id}}-release.sh"
     desc: "Script for performing image release actions"

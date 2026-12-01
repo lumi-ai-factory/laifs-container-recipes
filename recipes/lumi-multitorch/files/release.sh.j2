@@ -1,16 +1,18 @@
 {#- Release script of a lumi-multitorch build, included into the recipe
     template. Uses these names defined in the recipe template: release_id,
-    build_tag, image_variants, release_registry_host, release_registry,
-    release_base_dir, recipe_base_name, software_digest and
-    image_digest_name(). -#}
+    build_tag, image_variants, release_registry, release_base_dir,
+    recipe_base_name and software_digest. -#}
 #!/bin/bash
 #
 # This script is used for executing release tasks and should run after
-# the post-build and test scripts. Working directory needs to be the build dir.
+# the post-build, test and push scripts. Run it as the admin account, which
+# has the SSH access to LUMI and the GitHub permissions. The images are
+# pushed by the account that built them, with {{release_id}}-push.sh.
+# Working directory needs to be the build dir.
 #
 # The script performs these actions:
+# - Checks that the images are on Docker Hub
 # - Writes the SHA256 checksums of the release's files to {{release_id}}.sha256
-# - Uploads OCI images to Docker Hub
 # - Uploads SIF images and release artifacts to LUMI
 # - Creates a GitHub release
 # - Copies the release artifacts to releases/ and commits them there
@@ -27,10 +29,29 @@ fi
 source "$env_file"
 : "${SSH_USER:?is not set in $env_file}" "${SSH_HOST:?is not set in $env_file}"
 
-# Check that the post-build script has filled in the previous release in the
-# release notes, which become the notes of the GitHub release
+# Check that the post-build script has filled in the previous release and the
+# package changes in the release notes, which become the notes of the GitHub
+# release
 if grep -q '<PREVIOUS-RELEASE-ID>' {{release_id}}-release.md; then
     echo "Error: previous release not filled in {{release_id}}-release.md, run git fetch --tags and {{release_id}}-post.sh" >&2
+    exit 1
+fi
+if grep -qx '<PACKAGE-CHANGES>' {{release_id}}-release.md; then
+    echo "Error: package changes not filled in {{release_id}}-release.md, run git -C ../../releases pull and {{release_id}}-post.sh" >&2
+    echo "For the first release of the recipe, remove the <PACKAGE-CHANGES> line." >&2
+    exit 1
+fi
+
+# Check that the push script has pushed every image, by its exact build tag,
+# before publishing anything that refers to them
+missing=""
+{%- for type in image_variants %}
+{%- set tag = type ~ '-' ~ software_digest ~ '-' ~ build_tag %}
+curl -fsS -o /dev/null "https://hub.docker.com/v2/repositories/{{release_registry}}/tags/{{tag}}" || missing="$missing {{tag}}"
+{%- endfor %}
+if [ -n "$missing" ]; then
+    echo "Error: not on Docker Hub ({{release_registry}}):$missing" >&2
+    echo "Push the images first with {{release_id}}-push.sh, as the account that built them." >&2
     exit 1
 fi
 
@@ -39,15 +60,6 @@ fi
 # itself, which would otherwise list itself on a second run, and the files
 # that aren't published: the OCI archives (.tar) and the scripts (.sh).
 sha256sum $(ls {{recipe_base_name}}* | grep -v -E '\.(sha256|tar|sh)$') > {{release_id}}.sha256
-
-# Upload OCI images to Docker Hub, each with three tags: the exact build, the
-# latest build with this software digest, and the latest build. The layers
-# are uploaded by the first push only, the others add just the tag.
-{%- for type in image_variants %}
-{%- for tag in [type ~ '-' ~ software_digest ~ '-' ~ build_tag, type ~ '-' ~ software_digest, type] %}
-podman push {{image_digest_name(type)}}:{{build_tag}} docker://{{release_registry_host}}/{{release_registry}}:{{tag}}
-{%- endfor %}
-{% endfor %}
 
 # Upload SIF images and release artifacts to LUMI
 rsync -avh --partial --info=progress2 --exclude='*.tar' --exclude '*.sh' \
