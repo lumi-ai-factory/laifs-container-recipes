@@ -319,8 +319,8 @@ images:
       - name: flash-attention
         title: "Flash Attention"
         repo: "https://github.com/ROCm/flash-attention"
-        # Last commit with version 2.8.3 (supported by Transformer Engine) as of 2026-07-31
-        # https://github.com/ROCm/TransformerEngine/blob/v2.15_rocm/transformer_engine/pytorch/attention/dot_product_attention/utils.py#L126
+        # Last commit with version 2.8.3 (supported by Transformer Engine) as of 2026-12-01
+        # https://github.com/ROCm/TransformerEngine/blob/v2.19_rocm/transformer_engine/pytorch/attention/dot_product_attention/utils.py#L128
         commit: "b664ea0"
       # Disabled until vLLM supports compressed-tensors 0.19, see Rocm_Multipurpose
       # - name: llmcompressor
