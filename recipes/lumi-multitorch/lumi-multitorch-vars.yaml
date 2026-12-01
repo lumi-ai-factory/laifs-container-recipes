@@ -165,7 +165,7 @@ images:
       - name: mpich
         title: "MPICH"
         source: "http://www.mpich.org/static/downloads"
-        version: "5.0.1" # Latest version as of 2026-07-13
+        version: "5.0.2" # Latest version as of 2026-12-01
         gpu_arch: *gpu_arch
       - name: osu
         title: "OSU Micro-Benchmarks"
