@@ -446,6 +446,16 @@ RUN set -eu; \
   #
   pip install $pins ${BUILD_PIP_PACKAGES} ${FULL_PIP_PACKAGES}; \
   #
+  # Remove the CUDA libraries of bitsandbytes (libbitsandbytes_cuda*.so,
+  # about 115 MB), which its wheel ships for all platforms. On ROCm it loads
+  # the library for PyTorch's ROCm version, e.g. libbitsandbytes_rocm72.so,
+  # and the CUDA ones couldn't load anyway, as the image has no CUDA.
+  bnb_dir="$(python -c 'import importlib.util, os; s = importlib.util.find_spec("bitsandbytes"); print(os.path.dirname(s.origin) if s else "")')"; \
+  if [ -n "$bnb_dir" ]; then \
+    rm -f "$bnb_dir"/libbitsandbytes_cuda*.so; \
+    python -c "import bitsandbytes.cextension as c; assert c.BNB_BACKEND == 'ROCm', c.BNB_BACKEND"; \
+  fi; \
+  #
   # Check that our PyTorch is still the one installed.
   python -c "import torch; assert torch.version.hip and 'lumi.aif' in torch.__version__, torch.__version__"; \
   #
