@@ -1,55 +1,42 @@
 #!/usr/bin/env python3
 """Convert the images' SBOMs to CycloneDX, for vulnerability scanners.
 
-The images list their packages in /.sbom.json, which is published as
-<image-name>.json with each release:
-
-  {"apt": [{"name": ..., "version": ...}], "pip": [{"name": ..., "version": ...}]}
-
-This writes them as CycloneDX 1.7 JSON, with a package URL (purl) for each
-package, which scanners such as Grype and OSV-Scanner match against
-vulnerability databases:
+Reads the <image-name>.json SBOMs of the images ({"apt": [...], "pip": [...]}
+of names and versions) and writes them as CycloneDX 1.7 JSON with a purl for
+each package:
 
   apt  pkg:deb/ubuntu/<name>@<version>?distro=ubuntu-<release>[&upstream=<source>]
-  pip  pkg:pypi/<name>@<version>
+  pip  pkg:pypi/<name>@<public version>
 
-Ubuntu's advisories are by source package, e.g. openssl for libssl3t64, which
-the SBOMs don't list. So the source of each apt package is looked up in
-Ubuntu's package indexes (Packages.gz of the release and its -updates and
--security pockets). They are downloaded in parallel to
-~/.cache/sbom-to-cyclonedx/, checked for changes once a day and downloaded
-again only if they changed, and parsed into sources-<codename>.json there.
-Packages that aren't in Ubuntu's archive, such as ROCm's, get no source.
+Ubuntu's advisories are by source package, e.g. openssl for libssl3t64, so
+the source is looked up in Ubuntu's Packages.gz indexes, cached in
+tmp/scan/cache/ of the repository and refreshed daily if changed.
 
-The Ubuntu release is read from the variant in the file name, e.g. u24 in
-lumi-multitorch-full-u24r70f21m50t210-20261109_161435.json is 24.04, or
-given with -d.
+Python versions are without their local label, e.g. 2.8.3 of
+2.8.3+lumi.aif.gfx90a.b664ea0, which is kept in the property
+eu.lumi-ai-factory:build-version. OSV would sort 2.8.3+... after 2.8.3 and
+miss advisories "up to 2.8.3"; Grype and Trivy ignore the label anyway.
 
-The metadata names the supplier, links to this repository, and links to the
-image's GitHub release: the one given with -r, or else the release named
-after the file, e.g. lumi-multitorch-u24r70f21m50t210-20260807_115122 for
-lumi-multitorch-full-u24r70f21m50t210-20260807_115122.json, if that is a tag
-in this repository. Patched releases have no tags of their own, so give
-their hotfix's release with -r.
+The metadata links to this repository and to the image's GitHub release.
 
 Usage: sbom-to-cyclonedx [-d ubuntu-24.04] [-n] [-r release] [-o output] sbom.json ...
 
-  -d  Ubuntu release, default from the file name
+  -d  Ubuntu release, default from the file name, e.g. u24 is 24.04
   -n  don't look up source packages, e.g. offline
-  -r  GitHub release of the images, e.g. lumi-multitorch-emsign-ca-2026-10,
-      default from the file name if it's a tag
-  -o  output file with one SBOM, - for stdout. By default, writes
-      <image-name>.cdx.json next to each SBOM. Files ending in
-      -changes.json are skipped.
+  -r  GitHub release, default the build named in the file name if it's a
+      tag; give a patched release's hotfix release, which has the tag
+  -o  output file of one SBOM, - for stdout; default <image-name>.cdx.json
+      next to each SBOM, skipping -changes.json, -scan.json and .cdx.json files
 
   e.g. sbom-to-cyclonedx releases/*/lumi-multitorch-*.json
        grype sbom:lumi-multitorch-full-u24r70f21m50t210-20261109_161435.cdx.json
+
+  or scripts/scan-image, which runs Grype and Trivy with Podman
 """
 
 import argparse
 import gzip
 import json
-import os
 import re
 import subprocess
 import sys
@@ -63,10 +50,11 @@ from urllib.parse import quote
 UBUNTU_MIRROR = "https://archive.ubuntu.com/ubuntu"
 UBUNTU_CODENAMES = {"24.04": "noble", "26.04": "resolute"}
 UBUNTU_COMPONENTS = ["main", "restricted", "universe", "multiverse"]
-CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "sbom-to-cyclonedx"
+CACHE_DIR = Path(__file__).resolve().parent.parent / "tmp" / "scan" / "cache"
 CACHE_MAX_AGE = 86400
 REPO_URL = "https://github.com/lumi-ai-factory/laifs-container-recipes"
 SUPPLIER = {"name": "LUMI AI Factory", "url": ["https://github.com/lumi-ai-factory"]}
+BUILD_VERSION_PROPERTY = "eu.lumi-ai-factory:build-version"
 
 
 def release_tags():
@@ -182,17 +170,22 @@ def component(manager, package, distro, sources):
         if name in sources:
             purl += f"&upstream={quote(sources[name], safe='')}"
     elif manager == "pip":
+        # Without the local label, see the docstring
+        version = version.split("+", 1)[0]
         # PEP 503 normalized name, as in the purl spec
         purl = f"pkg:pypi/{re.sub(r'[-_.]+', '-', name).lower()}@{quote(version, safe='')}"
     else:
         return None
-    return {
+    result = {
         "type": "library",
         "bom-ref": purl,
         "name": name,
         "version": version,
         "purl": purl,
     }
+    if version != package["version"]:
+        result["properties"] = [{"name": BUILD_VERSION_PROPERTY, "value": package["version"]}]
+    return result
 
 
 def convert(sbom_file, distro, sources, release):
@@ -255,7 +248,7 @@ def main():
     parser.add_argument("sboms", nargs="+", type=Path)
     args = parser.parse_args()
 
-    sboms = [f for f in args.sboms if not f.name.endswith(("-changes.json", ".cdx.json"))]
+    sboms = [f for f in args.sboms if not f.name.endswith(("-changes.json", "-scan.json", ".cdx.json"))]
     if args.output and len(sboms) != 1:
         sys.exit("-o needs exactly one SBOM")
     if args.distro and not re.fullmatch(r"ubuntu-\d\d\.\d\d", args.distro):
@@ -278,8 +271,9 @@ def main():
         out = Path(args.output) if args.output else sbom_file.with_suffix(".cdx.json")
         out.write_text(text)
         upstream = sum("&upstream=" in c.get("purl", "") for c in bom["components"])
+        local = sum("properties" in c for c in bom["components"])
         print(f"{out}: {len(bom['components']) - 1} packages, {upstream} with a source package, "
-              f"release {release or 'unknown'}", file=sys.stderr)
+              f"{local} with a local version, release {release or 'unknown'}", file=sys.stderr)
 
 
 if __name__ == "__main__":

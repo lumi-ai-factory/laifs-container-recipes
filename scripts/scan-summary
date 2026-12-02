@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Merge the Grype and Trivy reports of one image, as written by
+scripts/scan-image, into one list of its known vulnerabilities, as JSON.
+
+An advisory reported by both scanners, or under both a GHSA ID and its CVE,
+is listed once, under its CVE if it has one, with the higher of the
+scanners' severities and the versions that fix it. Its title is Trivy's,
+Grype's description of a GitHub advisory, which is short, or else the start
+of Grype's description of the CVE; Grype has no titles or descriptions of
+Ubuntu's advisories. Its link is Ubuntu's CVE tracker for Ubuntu
+packages, and the GitHub advisory, or else the CVE in NVD, for Python
+packages.
+
+Usage: scan-summary <image>.grype.json <image>.trivy.json > <image>-scan.json
+
+Output:
+
+  image       the image's name
+  scanned     date of the scan
+  scanners    {name: version}
+  packages    the packages with critical or high vulnerabilities, the most
+              severe first: [{name, type, version, critical, high, fixed_in,
+              unfixed}], fixed_in the version that fixes those that have a
+              fix, or null, unfixed the number with no fix yet
+  advisories  all vulnerabilities, of every severity: [{package, type,
+              version, id, aliases, severity, fixed, title, link}], title
+              null if neither scanner has one
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NEGLIGIBLE", "UNKNOWN"]
+
+
+def version_key(version):
+    """Sort key of a version, numerically by its parts, e.g. 2.10 after 2.9"""
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part)
+            for part in re.split(r"[.+~:-]", version)]
+
+
+def link(entry, fallback):
+    """The most relevant page of an advisory"""
+    ids = [entry["id"]] + entry["aliases"]
+    cve = next((i for i in ids if i.startswith("CVE-")), None)
+    ghsa = next((i for i in ids if i.startswith("GHSA-")), None)
+    if entry["type"] == "ubuntu" and cve:
+        return f"https://ubuntu.com/security/{cve}"
+    if entry["type"] == "python" and ghsa:
+        return f"https://github.com/advisories/{ghsa}"
+    if cve:
+        return f"https://nvd.nist.gov/vuln/detail/{cve}"
+    return fallback
+
+
+def trivy_title(title, package):
+    """Trivy's title without its package prefix, e.g. "Pillow: Heap buffer
+    overflow ..." of "pillow: Pillow: Heap buffer overflow ..."""
+    prefix = f"{package}: "
+    if title.lower().startswith(prefix.lower()) and ": " in title[len(prefix):]:
+        return title[len(prefix):]
+    return title
+
+
+def short_description(description, length=140):
+    """The start of a CVE's description, as its title, without an
+    introduction, e.g. "Pillow is a Python imaging library."
+    """
+    text = re.sub(r"^[^.]{1,80}? is an? [^.]*\.\s+", "", " ".join(description.split()))
+    sentence = re.split(r"(?<=[a-z0-9)])\.\s", text, maxsplit=1)[0].rstrip(".")
+    if len(sentence) <= length:
+        return sentence
+    return sentence[:length].rsplit(" ", 1)[0] + " ..."
+
+
+def severity(value):
+    value = (value or "UNKNOWN").upper()
+    return value if value in SEVERITIES else "UNKNOWN"
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    grype_file, trivy_file = map(Path, sys.argv[1:])
+    grype = json.loads(grype_file.read_text())
+    trivy = json.loads(trivy_file.read_text())
+
+    # (type, package, version, advisory) -> advisory
+    advisories = {}
+
+    # Titles by advisory, shared by the packages it concerns, by priority:
+    # Trivy's (3), Grype's of GitHub advisories (2), the start of Grype's
+    # description of a CVE (1)
+    titles = {}
+
+    def add(kind, package, version, ids, level, fixed, title=None, priority=0, url=None):
+        ids = [i for i in dict.fromkeys(ids) if i]
+        key = next((i for i in ids if i.startswith("CVE-")), ids[0])
+        entry = advisories.setdefault((kind, package, version, key), {
+            "package": package, "type": kind, "version": version, "id": key,
+            "aliases": set(), "severity": level, "fixed": set(), "url": None,
+        })
+        entry["aliases"].update(i for i in ids if i != key)
+        if SEVERITIES.index(level) < SEVERITIES.index(entry["severity"]):
+            entry["severity"] = level
+        entry["fixed"].update(f for f in fixed if f)
+        entry["url"] = entry["url"] or url
+        if title and priority > titles.get(key, (0, None))[0]:
+            titles[key] = (priority, title)
+
+    for match in grype.get("matches", []):
+        vuln, artifact = match["vulnerability"], match["artifact"]
+        ids = [vuln["id"]] + [r["id"] for r in match.get("relatedVulnerabilities", [])]
+        kind = "python" if artifact["type"] == "python" else "ubuntu"
+        # Grype's descriptions of GitHub advisories are short titles, those
+        # of CVEs long descriptions
+        description = vuln.get("description")
+        if not description:
+            title, priority = None, 0
+        elif vuln["id"].startswith("GHSA-"):
+            title, priority = description, 2
+        else:
+            title, priority = short_description(description), 1
+        add(kind, artifact["name"], artifact["version"], ids, severity(vuln.get("severity")),
+            vuln.get("fix", {}).get("versions", []), title, priority, vuln.get("dataSource"))
+
+    for result in trivy.get("Results", []):
+        kind = "python" if result.get("Class") == "lang-pkgs" else "ubuntu"
+        for vuln in result.get("Vulnerabilities") or []:
+            ids = [vuln["VulnerabilityID"]] + vuln.get("VendorIDs", [])
+            fixed = [f.strip() for f in (vuln.get("FixedVersion") or "").split(",")]
+            title = trivy_title(vuln["Title"], vuln["PkgName"]) if vuln.get("Title") else None
+            add(kind, vuln["PkgName"], vuln["InstalledVersion"], ids, severity(vuln.get("Severity")),
+                fixed, title, 3, vuln.get("PrimaryURL"))
+
+    entries = sorted(advisories.values(), key=lambda a: (
+        SEVERITIES.index(a["severity"]), a["package"], a["id"]))
+    for entry in entries:
+        entry["title"] = titles.get(entry["id"], (0, None))[1]
+        entry["aliases"] = sorted(entry["aliases"])
+        entry["fixed"] = sorted(entry["fixed"], key=version_key)
+        entry["link"] = link(entry, entry.pop("url"))
+
+    # The critical and high ones by package
+    packages = {}
+    for entry in entries:
+        if entry["severity"] not in ("CRITICAL", "HIGH"):
+            continue
+        package = packages.setdefault((entry["type"], entry["package"], entry["version"]), {
+            "name": entry["package"], "type": entry["type"], "version": entry["version"],
+            "critical": 0, "high": 0, "fixes": [], "unfixed": 0,
+        })
+        package[entry["severity"].lower()] += 1
+        if entry["fixed"]:
+            package["fixes"].append(entry["fixed"][-1])
+        else:
+            package["unfixed"] += 1
+    summary = []
+    for package in packages.values():
+        fixes = package.pop("fixes")
+        package["fixed_in"] = max(fixes, key=version_key) if fixes else None
+        package["unfixed"] = package.pop("unfixed")
+        summary.append(package)
+    summary.sort(key=lambda p: (-p["critical"], -p["high"], p["name"]))
+
+    json.dump({
+        "image": grype_file.name.removesuffix(".grype.json"),
+        "scanned": grype.get("descriptor", {}).get("timestamp", "")[:10],
+        "scanners": {
+            "Grype": grype.get("descriptor", {}).get("version", ""),
+            "Trivy": trivy.get("Trivy", {}).get("Version", ""),
+        },
+        "packages": summary,
+        "advisories": entries,
+    }, sys.stdout, indent=1)
+    print()
+
+
+if __name__ == "__main__":
+    main()

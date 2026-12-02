@@ -31,16 +31,25 @@ fi
 source "$env_file"
 : "${SSH_USER:?is not set in $env_file}" "${SSH_HOST:?is not set in $env_file}"
 
-# Check that the post-build script has filled in the previous release and the
-# package changes in the release notes, which become the notes of the GitHub
-# release
+# Check that the post-build script has filled in the previous release, the
+# package changes and the vulnerability scan in the release notes, which
+# become the notes of the GitHub release, and that the notes on the scan
+# have been written
 if grep -q '<PREVIOUS-RELEASE-ID>' {{release_id}}-release.md; then
     echo "Error: previous release not filled in {{release_id}}-release.md, run git fetch --tags and {{release_id}}-post.sh" >&2
     exit 1
 fi
 if grep -qx '<PACKAGE-CHANGES>' {{release_id}}-release.md; then
-    echo "Error: package changes not filled in {{release_id}}-release.md, run git -C ../../releases pull and {{release_id}}-post.sh" >&2
+    echo "Error: package changes not filled in {{release_id}}-release.md, run git -C $repo_root/releases pull and {{release_id}}-post.sh" >&2
     echo "For the first release of the recipe, remove the <PACKAGE-CHANGES> line." >&2
+    exit 1
+fi
+if grep -qx '<SCAN-RESULTS>' {{release_id}}-release.md; then
+    echo "Error: vulnerability scan not filled in {{release_id}}-release.md, run {{release_id}}-post.sh" >&2
+    exit 1
+fi
+if grep -qx '<SCAN-NOTES>' {{release_id}}-release.md; then
+    echo "Error: write the notes on the vulnerability scan in {{release_id}}-release.md in place of the <SCAN-NOTES> line" >&2
     exit 1
 fi
 

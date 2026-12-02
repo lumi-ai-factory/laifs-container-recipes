@@ -15,6 +15,8 @@
 #   notes.
 # - Fills in the package changes since the previous release in the release
 #   notes, in place of the <PACKAGE-CHANGES> line.
+# - Scans the full image for known vulnerabilities and fills in the results
+#   in the release notes, in place of the <SCAN-RESULTS> line.
 # - Runs the image tests with the test script (<release id>-test.sh) if the
 #   site specific settings (.env) are available.
 #
@@ -81,9 +83,39 @@ else
     rm -f "$changes_md"
 fi
 
+# Replace the <SCAN-RESULTS> line of the release notes with the known
+# vulnerabilities of the full image. scripts/scan-image scans its SBOM with
+# Grype and Trivy, run with Podman, and writes their reports to
+# tmp/scan/{{release_id}}/. Of these, the release gets the merged results
+# (<full image>-scan.json) and the SBOM in CycloneDX format
+# (<full image>.cdx.json). The results are rendered as Markdown with
+# templates/lumi-multitorch-scan-results.j2, which leaves a <SCAN-NOTES> line
+# for notes written by hand. If they can't be added, the placeholder stays,
+# so that running this script again fills it in.
+scan_name="{{image_build_name("full")}}"
+scan_dir="$repo_root/tmp/scan/{{release_id}}"
+if ! grep -qx '<SCAN-RESULTS>' "$release_notes"; then
+    echo "Skipping vulnerability scan: no <SCAN-RESULTS> line in $release_notes, already filled in?"
+else
+    scan_md="$(mktemp)"
+    if scan-image full "$build_dir" > /dev/null &&
+       scan-summary \
+           "$scan_dir/$scan_name.grype.json" "$scan_dir/$scan_name.trivy.json" > "$scan_name-scan.json" &&
+       cp "$scan_dir/$scan_name.cdx.json" . &&
+       (cd "$repo_root" && j2render \
+           recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-scan-results.j2 \
+           "$build_dir/$scan_name-scan.json") > "$scan_md"; then
+        sed -i -e "/^<SCAN-RESULTS>\$/{r $scan_md" -e 'd}' "$release_notes"
+        echo "Vulnerability scan added to $release_notes, write the notes on it in place of the <SCAN-NOTES> line"
+    else
+        echo "Error: vulnerability scan not added to $release_notes" >&2
+    fi
+    rm -f "$scan_md"
+fi
+
 # Run image tests if the site specific settings are available, see
 # .env.example in the repository root
-if [ -f "${LAIFS_ENV_FILE:-../../.env}" ]; then
+if [ -f "${LAIFS_ENV_FILE:-$repo_root/.env}" ]; then
     bash {{release_id}}-test.sh
 else
     echo "Skipping image tests: create .env from .env.example and run {{release_id}}-test.sh"

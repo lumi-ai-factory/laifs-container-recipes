@@ -1,0 +1,42 @@
+{#- Vulnerability scan of the full image, as Markdown for the release notes.
+    Rendered after the build with scripts/j2render from the JSON of
+    scripts/scan-summary, see post.sh.j2:
+
+    image       name of the image
+    scanned     date of the scan
+    scanners    {name: version}
+    packages    [{name, type, version, critical, high, fixed_in, unfixed}],
+                the packages with critical or high vulnerabilities
+
+    The <SCAN-NOTES> line is for notes written by hand, e.g. why a package
+    isn't updated. The release script refuses to publish while it's there. -#}
+
+## Vulnerability scan
+
+The SBOM of the full image was scanned on {{ scanned }} with
+{% for name, version in scanners.items() %}{{ name }} {{ version }}{{ " and " if not loop.last }}{% endfor %}.
+New advisories are published daily, so these are the results at the time of
+the release.
+{% if packages %}
+Known critical and high vulnerabilities, by package. An advisory reported by
+both scanners, or under both a GHSA ID and its CVE, is counted once. Fixed in:
+the version that fixes them, and how many have no fix yet.
+
+| Package | Type | Version | Critical | High | Fixed in |
+|---|---|---|---:|---:|---|
+{%- for p in packages %}
+| `{{ p.name }}` | {{ "Python" if p.type == "python" else "Ubuntu" }} | `{{ p.version }}` | {{ p.critical }} | {{ p.high }} |
+{%- if p.fixed_in %} `{{ p.fixed_in }}`{% endif %}
+{%- if p.fixed_in and p.unfixed %},{% endif %}
+{%- if p.unfixed %} {{ p.unfixed }} with no fix yet{% endif %} |
+{%- endfor %}
+
+In total {{ packages | sum(attribute="critical") }} critical and
+{{ packages | sum(attribute="high") }} high, in {{ packages | length }} packages.
+{% else %}
+No known critical or high vulnerabilities.
+{% endif %}
+<SCAN-NOTES>
+
+The full results, with all severities, are in `{{ image }}-scan.json`, and
+the SBOM in CycloneDX format, for other scanners, in `{{ image }}.cdx.json`.

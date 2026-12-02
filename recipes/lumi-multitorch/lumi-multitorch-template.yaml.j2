@@ -16,8 +16,9 @@
 {%- set recipe_full_name = recipe_base_name ~ '-' ~ software_digest -%}
 {%- set release_id = recipe_base_name ~ '-' ~ software_digest ~ '-' ~ build_tag -%}
 {#- The post-build script (post.sh) replaces this placeholder in the release
-    notes with the previous release tag of the recipe, and the
-    <PACKAGE-CHANGES> line with the package changes since that release -#}
+    notes with the previous release tag of the recipe, the
+    <PACKAGE-CHANGES> line with the package changes since that release, and
+    the <SCAN-RESULTS> line with the vulnerability scan of the full image -#}
 {%- set previous_release_id = '<PREVIOUS-RELEASE-ID>' -%}
 {#- release_registry_host and release_registry_namespace come from the vars file -#}
 {%- set release_registry = release_registry_namespace ~ "/" ~ recipe_base_name -%}
@@ -334,6 +335,8 @@ files:
       - Ubuntu base image is **[ubuntu:{{ images.rocm.ubuntu_tag }}](https://hub.docker.com/layers/library/ubuntu/{{ images.rocm.ubuntu_tag }}/)**
 
       <PACKAGE-CHANGES>
+
+      <SCAN-RESULTS>
 
   - name: "{{release_id}}-post.sh"
     desc: "Script for performing post-build actions"
