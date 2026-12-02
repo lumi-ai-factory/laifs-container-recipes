@@ -24,6 +24,7 @@ The README of each release lists them in detail.
 | `lumi-multitorch-readme.j2` | Template of the release README |
 | `files/post.sh.j2`, `files/test.sh.j2`, `files/push.sh.j2`, `files/release.sh.j2` | Templates of the post-build, test, push and release scripts, included in the recipe, see [Releasing](#releasing) |
 | `templates/lumi-multitorch-package-changes.j2` | Template of the package changes in the release notes, rendered by the post-build script |
+| `templates/lumi-multitorch-scan-results.j2` | Template of the vulnerability scan in the release notes, rendered by the post-build script |
 
 ## Variables
 
@@ -135,7 +136,7 @@ the **admin**, which has the SSH access to LUMI and the GitHub permissions.
 
 | Script | Account | What it does |
 |---|---|---|
-| `<release>-post.sh` | builder | Finds the previous release from the git tags and fills it in the release notes, fills in the package changes of the full image since the previous release in place of the `<PACKAGE-CHANGES>` line, and runs `<release>-test.sh` if `.env` exists |
+| `<release>-post.sh` | builder | Finds the previous release from the git tags and fills it in the release notes, fills in the package changes of the full image since the previous release in place of the `<PACKAGE-CHANGES>` line, scans the full image for known vulnerabilities in place of the `<SCAN-RESULTS>` line, and runs `<release>-test.sh` if `.env` exists |
 | `<release>-test.sh` | any account with SSH access to LUMI | Runs the tests of the full image on LUMI with `scripts/test-image.sh` and writes the results to `<release>-tests.md` |
 | `<release>-push.sh` | builder | Pushes the images to Docker Hub |
 | `<release>-release.sh` | admin | Publishes the release, see below |
@@ -156,7 +157,9 @@ the **admin**, which has the SSH access to LUMI and the GitHub permissions.
   `scripts/clean-build-cache`) before they're pushed. Check that they're
   there with `podman images 'lumi-multitorch-*-<digest>'`.
 - **Builder account:** `podman login docker.io` with push access to the
-  registry.
+  registry. For the vulnerability scan, the post-build script runs Grype and
+  Trivy with Podman (`scripts/scan-image`), which download their
+  vulnerability databases, about 5 GB, to `tmp/scan/cache/`.
 - **Admin account:**
   - read and write access to the build directory, for the checksums and the
     release archive;
@@ -187,6 +190,13 @@ the **admin**, which has the SSH access to LUMI and the GitHub permissions.
    you edit the notes. If it can't, because the previous release or its
    files in `releases/` aren't found, the line stays and the release script
    refuses to publish. For the first release of the recipe, remove the line.
+
+   After the package changes, the post-build script adds the known critical
+   and high vulnerabilities of the full image, by package. Write notes on
+   them in place of the `<SCAN-NOTES>` line, e.g. why a package with a fix
+   isn't updated, or that an advisory doesn't apply to the image. The release
+   script refuses to publish while the line is there. If the scan fails, the
+   `<SCAN-RESULTS>` line stays; run the post-build script again.
 3. **Tag:** tag the commit the images were built from with the release ID,
    as an annotated tag, and push the tag. The commit is in the build log,
    `<release>.log`.
@@ -208,8 +218,9 @@ the **admin**, which has the SSH access to LUMI and the GitHub permissions.
    bash <release>-release.sh
    ```
    This:
-   - stops before publishing anything if the previous release or the
-     package changes aren't filled in the release notes, or if an image's
+   - stops before publishing anything if the previous release, the package
+     changes or the vulnerability scan aren't filled in the release notes,
+     the notes on the scan aren't written (`<SCAN-NOTES>`), or an image's
      build tag isn't on Docker Hub, i.e. the push script hasn't run;
    - writes the checksums of the files to publish to `<release>.sha256`, so
      that they include the edited release notes and the test results;
@@ -234,7 +245,9 @@ In addition to the files of every build (see the
 
 | File | Content |
 |---|---|
-| `<release>-release.md` | Release notes, with the package changes of the full image |
+| `<release>-release.md` | Release notes, with the package changes and the vulnerability scan of the full image |
 | `lumi-multitorch-full-<digest>-<build tag>-changes.json` | The same package changes as JSON |
+| `lumi-multitorch-full-<digest>-<build tag>-scan.json` | Known vulnerabilities of the full image, of all severities, with their titles and links, merged from the Grype and Trivy reports by `scripts/scan-summary` |
+| `lumi-multitorch-full-<digest>-<build tag>.cdx.json` | SBOM of the full image in CycloneDX format, for vulnerability scanners |
 | `<release>-tests.md` | Test results of the full image |
 | `<release>.sha256` | Checksums of the published files, written by the release script |

@@ -39,21 +39,36 @@ The recipes in this repository:
 │       ├── files/           # Optional templates of files included in the recipe
 │       └── templates/       # Optional templates rendered after the build
 ├── releases/                # Optional clone of a release artifacts repository (not in git)
-├── scripts/
-│   ├── build-wrapper        # Renders a recipe and builds its images: the usual entry point
-│   ├── render-recipe        # Renders a recipe template into a rendered recipe
-│   ├── build-images         # Builds the images of a rendered recipe
-│   ├── j2render             # Renders a Jinja2 template with variables from YAML or JSON files
-│   ├── create-github-login  # Saves a GitHub token for builds that clone from GitHub
-│   ├── package_version_diff.py  # Lists the package changes between two SBOMs, as JSON
-│   ├── sbom-to-cyclonedx    # Converts image SBOMs to CycloneDX, for vulnerability scanners
-│   ├── podman-cache-stats   # Shows the size of the build cache mounts
-│   ├── clean-build-cache    # Removes the Podman and Apptainer caches, for a build from scratch
-│   └── test-image.sh        # Runs the image tests on a remote host
-├── tmp/                     # Temporary files, e.g. Apptainer's when /tmp is too small (not in git)
+├── scripts/                 # Scripts for building, releasing and scanning the images, see below
+├── tmp/                     # Temporary files, e.g. Apptainer's when /tmp is too small, and scan results (not in git)
 ├── .env.example             # Site specific settings for testing and releasing, copy to .env
 └── requirements.txt         # Python packages of the scripts
 ```
+
+### Scripts
+
+Run the scripts in the repository root. Those run by the release scripts are
+called by the scripts a recipe includes in its build directory, e.g. the
+post-build script of lumi-multitorch.
+
+| Script | Purpose | Run by |
+|---|---|---|
+| **Building** | | |
+| `build-wrapper` | Renders a recipe and builds its images: the usual entry point | you, CI |
+| `render-recipe` | Renders a recipe template into a rendered recipe | `build-wrapper`, you |
+| `build-images` | Builds the images of a rendered recipe | `build-wrapper`, you |
+| **Releasing** | | |
+| `j2render` | Renders a Jinja2 template with variables from YAML or JSON files | release scripts, you |
+| `package_version_diff.py` | Lists the package changes between two SBOMs, as JSON | release scripts, CI |
+| `test-image.sh` | Runs the image tests on a remote host | release scripts |
+| **Security** | | |
+| `scan-image` | Scans an image of the latest build with Grype and Trivy | you, release scripts |
+| `sbom-to-cyclonedx` | Converts image SBOMs to CycloneDX, for vulnerability scanners | `scan-image`, you |
+| `scan-summary` | Merges the Grype and Trivy reports of an image, as JSON | release scripts |
+| **Maintenance** | | |
+| `create-github-login` | Saves a GitHub token for builds that clone from GitHub | you |
+| `podman-cache-stats` | Shows the size of the build cache mounts | you, `clean-build-cache` |
+| `clean-build-cache` | Removes the Podman and Apptainer caches, for a build from scratch | you |
 
 ---
 
@@ -67,6 +82,7 @@ The build environment requires:
   - `jq`
   - `podman`
   - `python3-jinja2`
+  - `python3-packaging`
   - `python3-ruamel.yaml`
   - `yq`: the Python `yq`, a YAML wrapper for `jq` (Ubuntu package `yq`)
 
