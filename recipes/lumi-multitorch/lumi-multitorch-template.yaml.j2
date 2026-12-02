@@ -324,7 +324,14 @@ files:
 
       ## Major updates
 
+      ### PyTorch {{ comps.torch.version }}
+
+      - [PyTorch {{ comps.torch.version }}](https://pytorch.org/blog/pytorch-{{ comps.torch.version.split('.')[:2] | join('-') }}-release-blog/)
+      - [vLLM {{ comps.vllm.version }}](https://github.com/vllm-project/vllm/releases/tag/{{ comps.vllm.version }})
+
       ## Other changes
+
+      - Ubuntu base image is **[ubuntu:{{ images.rocm.ubuntu_tag }}](https://hub.docker.com/layers/library/ubuntu/{{ images.rocm.ubuntu_tag }}/)**
 
       <PACKAGE-CHANGES>
 
