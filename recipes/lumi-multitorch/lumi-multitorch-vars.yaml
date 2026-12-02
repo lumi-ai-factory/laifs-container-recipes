@@ -272,9 +272,6 @@ images:
           - numba
           - pandas
           - peft
-          # Ray: runs vLLM across several nodes. Extras: its dashboard and
-          # py-spy (default), Ray Train and Ray Tune.
-          - "ray[default,train,tune]"
           - scipy
           - sentence-transformers
           - sentencepiece
@@ -354,3 +351,10 @@ images:
         repo: "https://github.com/ROCm/TransformerEngine"
         commit: "5035366" # v2.19 ROCm
         gpu_arch: *gpu_arch
+      # Ray: runs vLLM across several nodes. Extras: its dashboard and
+      # py-spy (default), Ray Train and Ray Tune.
+      - name: ray
+        title: "Ray"
+        note: "pip package ray[default,train,tune]"
+        pip_packages:
+          - "ray[default,train,tune]"
