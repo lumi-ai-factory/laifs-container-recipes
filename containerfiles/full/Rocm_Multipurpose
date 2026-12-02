@@ -198,11 +198,14 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
   export PYTORCH_ROCM_ARCH="${GPU_ARCH}"; \
   #
   # Silence the most frequent harmless warnings: ignored hipError_t return
-  # values and loops the compiler can't unroll in apex's HIP code (hipcc), and
-  # the C++20 bit-field initializers in PyTorch 2.13 headers and deprecated
-  # PyTorch APIs used by apex.
-  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-pass-failed"; \
-  export CFLAGS="-Wno-c++20-extensions -Wno-deprecated-declarations"; \
+  # values, loops the compiler can't unroll and the missing parentheses in
+  # "flag_vec4 = element_count & 3 == 0", a variable that is never used, in
+  # apex's HIP code (hipcc), the C++20 bit-field initializers in PyTorch 2.13
+  # headers (CFLAGS), and deprecated PyTorch APIs used by apex (both).
+  # CFLAGS replaces Python's default flags, so it repeats -DNDEBUG from them,
+  # which leaves out the assert() checks of the C++ code.
+  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-pass-failed -Wno-parentheses -Wno-deprecated-declarations"; \
+  export CFLAGS="-DNDEBUG -Wno-c++20-extensions -Wno-deprecated-declarations"; \
   #
   # Version the wheel as <apex version>+lumi.aif.<GPU arch>.<commit>.
   # BUILD_VERSION replaces the version apex would read from version.txt.
@@ -297,6 +300,18 @@ RUN --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
   # kernels don't compile with hipcc (declaration shadows template parameter)
   export DS_BUILD_FP_QUANTIZER=0; \
   export DS_BUILD_STRING="+lumi.aif.${GPU_ARCH}.dsops"; \
+  #
+  # Silence the most frequent harmless warnings in DeepSpeed's HIP code
+  # (hipcc) and C++ code (g++), mostly from its headers, e.g. gemm_test_hip.h:
+  # ignored hipError_t return values (unused-value, unused-result), implicit
+  # capture of this by [=], deprecated in C++20 (deprecated-this-capture,
+  # deprecated), deprecated PyTorch APIs, e.g. Tensor.data<T>()
+  # (deprecated-declarations), "#pragma unroll", which g++ doesn't know
+  # (unknown-pragmas), and loops the compiler can't unroll (pass-failed).
+  # For g++, in CPPFLAGS, which setuptools adds to Python's default flags,
+  # unlike CFLAGS, which would replace them, e.g. -DNDEBUG.
+  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-deprecated-this-capture -Wno-deprecated-declarations -Wno-pass-failed"; \
+  export CPPFLAGS="-Wno-unused-result -Wno-deprecated -Wno-deprecated-declarations -Wno-unknown-pragmas"; \
   #
   python -m pip wheel \
     "$src/deepspeed-${DEEPSPEED_VERSION}" \
