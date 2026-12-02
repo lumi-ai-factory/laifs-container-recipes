@@ -19,4 +19,7 @@
 # pipefail: fail if the tests fail, not only if tee does
 set -euo pipefail
 
-bash ../../scripts/test-image.sh {{image_build_name("full")}}.sif {{release_id}} | tee {{release_id ~ '-tests.md'}}
+# The repository's scripts, e.g. test-image.sh, run as commands
+PATH="$(realpath ../..)/scripts:$PATH"
+
+test-image.sh {{image_build_name("full")}}.sif {{release_id}} | tee {{release_id ~ '-tests.md'}}

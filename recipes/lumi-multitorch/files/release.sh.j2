@@ -19,9 +19,11 @@
 
 set -eu
 
+repo_root="$(realpath ../..)"
+
 # Read the site specific settings before uploading anything, see
 # .env.example in the repository root
-env_file="${LAIFS_ENV_FILE:-../../.env}"
+env_file="${LAIFS_ENV_FILE:-$repo_root/.env}"
 if [ ! -f "$env_file" ]; then
     echo "Error: $env_file not found, create it from .env.example" >&2
     exit 1
@@ -71,7 +73,7 @@ rsync -avh --partial --info=progress2 --exclude='*.tar' --exclude '*.sh' \
 #
 # Run the remaining commands in the root of the `laifs-container-recipes` repo,
 # so that the GitHub CLI targets this repository.
-cd ../..
+cd "$repo_root"
 #
 tar -C builds/ --exclude='*.tar' --exclude '*.tgz' --exclude='*.sif' -czf builds/{{release_id}}-release.tgz {{release_id}}
 gh label create --repo https://github.com/lumi-ai-factory/laifs-container-recipes {{release_id}}

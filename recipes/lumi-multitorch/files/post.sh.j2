@@ -22,6 +22,11 @@
 # release notes have been edited.
 
 release_notes="{{release_id}}-release.md"
+build_dir="$PWD"
+
+# The repository's scripts, e.g. scan-image, run as commands
+repo_root="$(realpath ../..)"
+PATH="$repo_root/scripts:$PATH"
 
 # Find the previous release: the release tag of this recipe,
 # {{recipe_base_name}}-<digest>-<build tag>, with the latest build tag before
@@ -29,7 +34,7 @@ release_notes="{{release_id}}-release.md"
 # build tags gives the same result after this release is tagged, and for
 # lightweight and annotated tags alike. Fetch the tags first with
 # git fetch --tags.
-prev_release_id=$(git -C ../.. tag --list '{{recipe_base_name}}-*' \
+prev_release_id=$(git -C "$repo_root" tag --list '{{recipe_base_name}}-*' \
     | grep -E '^{{recipe_base_name}}-[a-z0-9]+-[0-9]{8}_[0-9]{6}$' \
     | awk -F- -v build_tag='{{build_tag}}' '$NF < build_tag { print $NF, $0 }' \
     | sort | tail -n 1 | cut -d' ' -f2)
@@ -51,7 +56,7 @@ fi
 # templates/lumi-multitorch-package-changes.j2. If they can't be added, the
 # placeholder stays, so that running this script again fills it in.
 changes_file="{{image_build_name("full")}}-changes.json"
-prev_sbom="../../releases/${prev_release_id}/${prev_release_id/#{{recipe_base_name}}-/{{recipe_base_name}}-full-}.json"
+prev_sbom="$repo_root/releases/${prev_release_id}/${prev_release_id/#{{recipe_base_name}}-/{{recipe_base_name}}-full-}.json"
 if ! grep -qx '<PACKAGE-CHANGES>' "$release_notes"; then
     echo "Skipping package changes: no <PACKAGE-CHANGES> line in $release_notes, already filled in?"
 elif [ -z "$prev_release_id" ]; then
@@ -62,11 +67,10 @@ else
     # j2render finds the template relative to the current directory, so run
     # it in the repository root with the absolute path of the changes file.
     # The release notes are changed only if both steps succeed.
-    build_dir="$PWD"
     changes_md="$(mktemp)"
-    if python3 ../../scripts/package_version_diff.py \
+    if package_version_diff.py \
            "$prev_sbom" {{image_build_name("full")}}.json > "$changes_file" &&
-       (cd ../.. && scripts/j2render \
+       (cd "$repo_root" && j2render \
            recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-package-changes.j2 \
            "$build_dir/$changes_file") > "$changes_md"; then
         sed -i -e "/^<PACKAGE-CHANGES>\$/{r $changes_md" -e 'd}' "$release_notes"
