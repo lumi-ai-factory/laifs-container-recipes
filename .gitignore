@@ -17,6 +17,16 @@
 # Vim swap files
 *.swp
 
+# Python: bytecode caches, e.g. from importing the scripts, virtual
+# environments for requirements.txt, and tool caches
+__pycache__/
+*.py[cod]
+/.venv/
+/venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
 # GitHub authentication
 .github/auth
 
