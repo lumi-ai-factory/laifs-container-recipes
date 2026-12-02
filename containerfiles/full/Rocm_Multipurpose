@@ -375,6 +375,18 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
 #
 FROM base
 
+# Don't send usage statistics to third parties: vLLM to stats.vllm.ai,
+# Hugging Face Hub to huggingface.co and MLflow to Databricks. DO_NOT_TRACK
+# is the common opt-out that some other tools follow as well, but MLflow
+# accepts only DO_NOT_TRACK=true, so it has its own. Users can unset these to
+# opt in. Set before the build steps, so that the build doesn't send any
+# either, nor leave an MLflow installation ID in /root/.config/mlflow, which
+# all users running the image as root would share.
+ENV VLLM_NO_USAGE_STATS=1
+ENV HF_HUB_DISABLE_TELEMETRY=1
+ENV MLFLOW_DISABLE_TELEMETRY=true
+ENV DO_NOT_TRACK=1
+
 ARG VLLM_VERSION
 
 # Install the built wheels first, in the same order as they used to be
@@ -500,11 +512,11 @@ if [ "${MAP_HIP_TO_ROCR_VISIBLE_DEVICES}" = 1 ] && [ -n "${ROCR_VISIBLE_DEVICES}
 fi\n\
 exec "$@"\n' > /opt/oci-entrypoint.sh && chmod +x /opt/oci-entrypoint.sh
 
-# Don't send usage statistics to third parties: vLLM to stats.vllm.ai and
-# Hugging Face Hub to huggingface.co. DO_NOT_TRACK is the common opt-out
-# that some other tools follow as well. Users can unset these to opt in.
-ENV VLLM_NO_USAGE_STATS=1
-ENV HF_HUB_DISABLE_TELEMETRY=1
-ENV DO_NOT_TRACK=1
+# Use vLLM's V1 model runner instead of the default V2. In vLLM 0.30.0 on
+# MI250X, V2 had about 18% lower throughput with gpt-oss-120b on 8 GPUs and
+# about the same with Llama-3.1-8B on one GPU.
+#
+# Users can set this to 1 to use V2. Features that need V2 override it.
+ENV VLLM_USE_V2_MODEL_RUNNER=0
 
 ENTRYPOINT ["/opt/oci-entrypoint.sh"]
