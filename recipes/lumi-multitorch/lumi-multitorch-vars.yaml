@@ -304,7 +304,7 @@ images:
       - name: apex
         title: "Apex"
         repo: "https://github.com/ROCm/apex"
-        commit: "68f9dc9" # Latest from branch release/1.13.0 (this branch is specifically for Pytorch 2.13.0) as of 2026-10-19
+        commit: "86db3b2" # Latest from branch release/1.13.0 (this branch is specifically for Pytorch 2.13.0) as of 2026-12-01
       - name: causal-conv1d
         title: "Causal Conv1D"
         repo: "https://github.com/Dao-AILab/causal-conv1d"
@@ -338,7 +338,10 @@ images:
       - name: xformers
         title: "xFormers"
         repo: "https://github.com/facebookresearch/xformers"
-        commit: "03b91d7" # Tagged as latest release (v0.0.35) as of 2026-07-13
+        # v0.0.36 and later are pure Python, with their kernels in the mslk
+        # package, whose prebuilt ROCm wheels for PyTorch 2.13 are for gfx942
+        # only. Updating needs mslk built for gfx90a.
+        commit: "03b91d7" # Tagged as release v0.0.35 (2026-07-13)
 
 #
 # ubuntu-rocm-libfabric-mpich-torch-full-plus
