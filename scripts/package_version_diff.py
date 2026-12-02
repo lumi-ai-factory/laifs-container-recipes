@@ -3,12 +3,19 @@
 
 The SBOMs are the /.sbom.json files of the images, {manager: [{name,
 version}]}, e.g. {"apt": [...], "pip": [...]}. The output has only the package
-managers with changes:
+managers with changes, and only the groups with packages:
 
     {"old": "<old SBOM file name>", "new": "<new SBOM file name>",
-     "changes": {"<manager>": {"changed": [{"name", "old", "new"}],
-                               "added": [{"name", "version"}],
-                               "removed": [{"name", "version"}]}}}
+     "changes": {"<manager>": {"added": [{"name", "version"}],
+                               "removed": [{"name", "version"}],
+                               "downgraded": [{"name", "old", "new"}],
+                               "upgraded": [{"name", "old", "new"}],
+                               "changed": [{"name", "old", "new"}]}}}
+
+The versions of a changed package are compared by the rules of its package
+manager: Debian's for apt (dpkg --compare-versions), PEP 440 for pip (the
+packaging library). "changed" has those that can't be compared, e.g. of
+another package manager, or a version that isn't valid by the rules.
 
 Render it as Markdown with a template and scripts/j2render, e.g.
 recipes/lumi-multitorch/templates/lumi-multitorch-package-changes.j2.
@@ -17,8 +24,11 @@ Usage: package_version_diff.py old.json new.json
 """
 
 import json
+import subprocess
 import sys
 from pathlib import Path
+
+from packaging.version import InvalidVersion, Version
 
 
 def load_packages(path):
@@ -31,21 +41,46 @@ def load_packages(path):
     }
 
 
+def is_upgrade(manager, old, new):
+    """True if new is a later version than old, False if an earlier one,
+    None if they can't be compared"""
+    if manager == "apt":
+        try:
+            result = subprocess.run(["dpkg", "--compare-versions", new, "gt", old])
+        except OSError:
+            return None
+        return {0: True, 1: False}.get(result.returncode)
+    if manager == "pip":
+        try:
+            old_version, new_version = Version(old), Version(new)
+        except InvalidVersion:
+            return None
+        if old_version == new_version:
+            return None
+        return new_version > old_version
+    return None
+
+
 def diff_packages(old, new):
-    """Changed, added and removed packages of each manager with changes"""
+    """Added, removed, downgraded, upgraded and otherwise changed packages
+    of each manager with changes"""
     changes = {}
     for manager in sorted(old.keys() | new.keys()):
         o, n = old.get(manager, {}), new.get(manager, {})
         diff = {
-            "changed": [
-                {"name": k, "old": o[k], "new": n[k]}
-                for k in sorted(o.keys() & n.keys())
-                if o[k] != n[k]
-            ],
             "added": [{"name": k, "version": n[k]} for k in sorted(n.keys() - o.keys())],
             "removed": [{"name": k, "version": o[k]} for k in sorted(o.keys() - n.keys())],
+            "downgraded": [],
+            "upgraded": [],
+            "changed": [],
         }
-        if any(diff.values()):
+        for k in sorted(o.keys() & n.keys()):
+            if o[k] != n[k]:
+                kind = {True: "upgraded", False: "downgraded", None: "changed"}[
+                    is_upgrade(manager, o[k], n[k])]
+                diff[kind].append({"name": k, "old": o[k], "new": n[k]})
+        diff = {kind: packages for kind, packages in diff.items() if packages}
+        if diff:
             changes[manager] = diff
     return changes
 

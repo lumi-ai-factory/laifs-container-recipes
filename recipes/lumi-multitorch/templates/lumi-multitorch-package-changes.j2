@@ -5,11 +5,18 @@
     old, new  file names of the compared SBOMs
     changes   {manager: {added: [{name, version}],
                          removed: [{name, version}],
+                         downgraded: [{name, old, new}],
+                         upgraded: [{name, old, new}],
                          changed: [{name, old, new}]}},
-              only the package managers with changes
+              only the package managers with changes, and only the groups
+              with packages; changed: versions that couldn't be compared
 
-    The tables list the added packages (+) first, then the removed (-) and
-    the changed (->) ones. -#}
+    The tables list the added packages (+) first, then the removed (-),
+    downgraded (↓), upgraded (↑) and changed (->) ones, each group after a
+    row with its name. -#}
+{%- set groups = [("added", "Added", "+"), ("removed", "Removed", "-"),
+                  ("downgraded", "Downgraded", "↓"), ("upgraded", "Upgraded", "↑"),
+                  ("changed", "Changed", "->")] %}
 
 ## Package changes
 
@@ -20,21 +27,20 @@ Comprehensive list of package changes comparing the following releases:
 {% for manager, diff in changes.items() %}
 <details>
 <summary>{{ manager.capitalize() }} package changes:
-{%- for kind, symbol in [("added", "+"), ("removed", "-"), ("changed", "->")] if diff[kind] %}
+{%- for kind, title, symbol in groups if diff.get(kind) %}
 {{- "," if not loop.first }} {{ diff[kind] | length }} {{ kind }} (<code>{{ symbol | e }}</code>)
 {%- endfor -%}
 </summary>
 
 | Package | Old | Change | New |
 |---|---|---|---|
-{%- for package in diff.added %}
-| `{{ package.name }}` | | `+` | `{{ package.version }}` |
+{%- for kind, title, symbol in groups if diff.get(kind) %}
+| **{{ title }}** | | | |
+{%- for package in diff[kind] %}
+{%- set old_version = package.old if package.old is defined else (package.version if kind == "removed" else "") %}
+{%- set new_version = package.new if package.new is defined else (package.version if kind == "added" else "") %}
+| `{{ package.name }}` |{{ " `" ~ old_version ~ "` " if old_version else " " }}| `{{ symbol }}` |{{ " `" ~ new_version ~ "` " if new_version else " " }}|
 {%- endfor %}
-{%- for package in diff.removed %}
-| `{{ package.name }}` | `{{ package.version }}` | `-` | |
-{%- endfor %}
-{%- for package in diff.changed %}
-| `{{ package.name }}` | `{{ package.old }}` | `->` | `{{ package.new }}` |
 {%- endfor %}
 
 </details>
