@@ -527,11 +527,4 @@ if [ "${MAP_HIP_TO_ROCR_VISIBLE_DEVICES}" = 1 ] && [ -n "${ROCR_VISIBLE_DEVICES}
 fi\n\
 exec "$@"\n' > /opt/oci-entrypoint.sh && chmod +x /opt/oci-entrypoint.sh
 
-# Use vLLM's V1 model runner instead of the default V2. In vLLM 0.30.0 on
-# MI250X, V2 had about 18% lower throughput with gpt-oss-120b on 8 GPUs and
-# about the same with Llama-3.1-8B on one GPU.
-#
-# Users can set this to 1 to use V2. Features that need V2 override it.
-ENV VLLM_USE_V2_MODEL_RUNNER=0
-
 ENTRYPOINT ["/opt/oci-entrypoint.sh"]
