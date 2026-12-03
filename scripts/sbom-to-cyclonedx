@@ -1,42 +1,30 @@
 #!/usr/bin/env python3
-"""Convert the images' SBOMs to CycloneDX, for vulnerability scanners.
-
-Reads the <image-name>.json SBOMs of the images ({"apt": [...], "pip": [...]}
-of names and versions) and writes them as CycloneDX 1.7 JSON with a purl for
-each package:
+"""Convert the images' SBOMs ({"apt": [...], "pip": [...]} of names and
+versions) to CycloneDX 1.7 JSON, for vulnerability scanners. Each package
+gets a purl:
 
   apt  pkg:deb/ubuntu/<name>@<version>?distro=ubuntu-<release>[&upstream=<source>[@<source version>]]
   pip  pkg:pypi/<name>@<public version>
 
-Ubuntu's advisories are by source package, e.g. openssl for libssl3t64, so
-the source is looked up in Ubuntu's Packages.gz indexes, cached in
-tmp/scan/cache/ of the repository and refreshed daily if changed. Grype
-reads it from the purl, Trivy from the properties aquasecurity:trivy:SrcName
-and, if the source's version differs from the package's, e.g. gcc-defaults
-1.214ubuntu1 of gcc 4:13.2.0-7ubuntu1, SrcEpoch, SrcVersion and SrcRelease,
-as in Trivy's own SBOMs. Without them, Trivy would only match packages named
-like their source, and both would compare the package's version.
+Ubuntu's advisories are by source package, e.g. openssl for libssl3t64. The
+source is looked up in Ubuntu's package indexes, cached in tmp/scan/cache/,
+and given in the purl for Grype and as aquasecurity:trivy:Src* properties
+for Trivy, which otherwise matches only packages named like their source.
 
-Python versions are without their local label, e.g. 2.8.3 of
-2.8.3+lumi.aif.gfx90a.b664ea0, which is kept in the property
-eu.lumi-ai-factory:build-version. OSV would sort 2.8.3+... after 2.8.3 and
-miss advisories "up to 2.8.3"; Grype and Trivy ignore the label anyway.
-
-The metadata links to this repository and to the image's GitHub release.
+Python versions drop their local label, e.g. +lumi.aif.gfx90a.b664ea0, which
+OSV would sort after the public version, missing advisories "up to" it. The
+full version is in the property eu.lumi-ai-factory:build-version.
 
 Usage: sbom-to-cyclonedx [-d ubuntu-24.04] [-n] [-r release] [-o output] sbom.json ...
 
   -d  Ubuntu release, default from the file name, e.g. u24 is 24.04
   -n  don't look up source packages, e.g. offline
-  -r  GitHub release, default the build named in the file name if it's a
-      tag; give a patched release's hotfix release, which has the tag
+  -r  GitHub release, default the build in the file name if it's a tag;
+      for a patched release, its hotfix release
   -o  output file of one SBOM, - for stdout; default <image-name>.cdx.json
-      next to each SBOM, skipping -changes.json, -scan.json and .cdx.json files
+      next to each SBOM
 
-  e.g. sbom-to-cyclonedx releases/*/lumi-multitorch-*.json
-       grype sbom:lumi-multitorch-full-u24r70f21m50t210-20261109_161435.cdx.json
-
-  or scripts/scan-image, which runs Grype and Trivy with Podman
+scripts/scan-image converts and scans an image's SBOM.
 """
 
 import argparse
@@ -121,11 +109,8 @@ def refresh_index(path):
 
 def parse_index(path):
     """{binary package: [source package, {version: source version}]} of one
-    package index, for the packages whose source has another name or
-    version"""
-    # Stanzas of "Package: <name>", "Version: <version>" and, if the source's
-    # name or version differs from the package's, "Source: <source>
-    # [(<version>)]", separated by empty lines
+    package index, for the packages with a "Source: <name> [(<version>)]"
+    field, i.e. whose source has another name or version"""
     sources = {}
 
     def add(stanza):
@@ -152,9 +137,7 @@ def parse_index(path):
 
 
 def ubuntu_sources(distro):
-    """{binary package: [source package, {version: source version}]} from
-    Ubuntu's package indexes, for the packages whose source has another name
-    or version"""
+    """parse_index() of all of Ubuntu's package indexes of a release"""
     version = distro.removeprefix("ubuntu-")
     if version not in UBUNTU_CODENAMES:
         sys.exit(f"Unknown Ubuntu release {version}; add its codename to UBUNTU_CODENAMES, or use -n")
@@ -185,9 +168,8 @@ def ubuntu_sources(distro):
 
 
 def trivy_source_properties(source, source_version):
-    """Trivy's properties of a deb package's source, its version split as
-    in Trivy's own SBOMs, e.g. 14.2.0 and 4ubuntu2~24.04.1 of
-    14.2.0-4ubuntu2~24.04.1"""
+    """Trivy's properties of a deb package's source, the version split as
+    Trivy does, e.g. 14.2.0 and 4ubuntu2~24.04.1"""
     properties = {"SrcName": source}
     if source_version:
         epoch, _, rest = source_version.rpartition(":") if ":" in source_version else ("", "", source_version)

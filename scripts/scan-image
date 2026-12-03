@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# Scan an image of the latest local build for known vulnerabilities: convert
-# its SBOM to CycloneDX with sbom-to-cyclonedx and scan it with Grype and
-# Trivy, run with Podman.
+# Scan an image of a local build for known vulnerabilities: convert its SBOM
+# to CycloneDX with sbom-to-cyclonedx and scan it with Grype and Trivy, run
+# with Podman.
 #
 # Usage: scripts/scan-image [-a] [-s grype|trivy|all] [image] [build dir]
 #
@@ -11,21 +11,9 @@
 #   -a         show all severities, not only high and critical
 #   -s         scanner, default all
 #
-# Writes the CycloneDX SBOM and the scanners' JSON reports, with all
-# severities, to tmp/scan/<build>/, not to the build directory, whose files
-# the release script publishes. Trivy's report has no date of its
-# vulnerability database, so its metadata is saved as <image>.trivy-db.json.
-# The scanners' vulnerability databases are cached in tmp/scan/cache/grype
-# and tmp/scan/cache/trivy, next to the Ubuntu package indexes of
-# sbom-to-cyclonedx. Set GRYPE_IMAGE or TRIVY_IMAGE to use other versions of
-# the scanners.
-#
-# Trivy ignores the advisories of the Linux kernel's header packages, e.g.
-# linux-libc-dev, with the Rego policy trivy-ignore.rego, which is saved next
-# to the reports. Ubuntu's advisories of the kernel are for its source
-# package, linux, so Trivy reports them for every package built from it, but
-# they concern the running kernel, and a container runs on the host's.
-# Grype leaves them out by default (match-upstream-kernel-headers: false).
+# Writes the SBOM and the reports, with all severities, to tmp/scan/<build>/,
+# outside the published build directory, and caches the scanners' databases
+# in tmp/scan/cache/. Set GRYPE_IMAGE or TRIVY_IMAGE for other versions.
 
 set -euo pipefail
 
@@ -95,8 +83,7 @@ if [[ $scanner == grype || $scanner == all ]]; then
     podman run --rm -v "$out_dir":/scan:Z -v "$cache_dir/grype":/cache:Z \
         -e GRYPE_DB_CACHE_DIR=/cache "$GRYPE_IMAGE" \
         "sbom:/scan/$name.cdx.json" -q -o "json=/scan/$name.grype.json"
-    # Grype can't filter its table by severity, so make it from the report,
-    # the most severe first
+    # Grype can't filter its table by severity, so make it from the report
     jq -r --argjson all "$all_severities" '
         ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"] as $order
         | ["NAME", "INSTALLED", "FIXED IN", "TYPE", "VULNERABILITY", "SEVERITY"],
@@ -111,6 +98,9 @@ fi
 
 if [[ $scanner == trivy || $scanner == all ]]; then
     echo "== Trivy ($TRIVY_IMAGE)" >&2
+    # Leave out kernel header packages, which Trivy matches to all advisories
+    # of the kernel, though a container runs on the host's. Grype does by
+    # default (match-upstream-kernel-headers: false).
     cat > "$out_dir/trivy-ignore.rego" <<'EOF'
 package trivy
 
@@ -126,6 +116,7 @@ EOF
     podman run --rm -v "$out_dir":/scan:Z -v "$cache_dir/trivy":/root/.cache:Z "$TRIVY_IMAGE" \
         sbom --scanners vuln -q --ignore-policy /scan/trivy-ignore.rego \
         --format json --output "/scan/$name.trivy.json" "/scan/$name.cdx.json"
+    # For scan-summary: Trivy's report lacks the date of its database
     cp "$cache_dir/trivy/trivy/db/metadata.json" "$out_dir/$name.trivy-db.json"
     severity=HIGH,CRITICAL
     $all_severities && severity=UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL

@@ -16,9 +16,8 @@
 {%- set recipe_full_name = recipe_base_name ~ '-' ~ software_digest -%}
 {%- set release_id = recipe_base_name ~ '-' ~ software_digest ~ '-' ~ build_tag -%}
 {#- The post-build script (post.sh) replaces this placeholder in the release
-    notes with the previous release tag of the recipe, the
-    <PACKAGE-CHANGES> line with the package changes since that release, and
-    the <SCAN-RESULTS> line with the vulnerability scan of the full image -#}
+    notes with the previous release tag of the recipe, and the
+    <PACKAGE-CHANGES> line with the package changes since that release -#}
 {%- set previous_release_id = '<PREVIOUS-RELEASE-ID>' -%}
 {#- release_registry_host and release_registry_namespace come from the vars file -#}
 {%- set release_registry = release_registry_namespace ~ "/" ~ recipe_base_name -%}
@@ -122,7 +121,7 @@ desc: |
     - {{ pkg }}
     {%- endfor %}
 
-  The SBOM of each image (`.json`, see below) has the full list of Ubuntu and
+  The SBOM of each image (`<image>.json`, see below) has the full list of Ubuntu and
   Python packages with their versions.
 
   ### Release identifier
@@ -151,13 +150,16 @@ desc: |
   | `{{release_id}}.md` | This README |
   | `{{release_id}}-release.md` | Release notes, with the package changes of the full image since the previous release |
   | `{{release_id}}.yaml` | Recipe: the build steps, software versions, Containerfiles and documentation, everything needed to rebuild the release |
+  | `{{release_id}}.log` | Log of the whole build, with the commit the images were built from |
+  | `{{release_id}}-tests.md` | Test results of the full image |
+  | `{{release_id}}-scan.md` | Known critical and high vulnerabilities of the full image (experimental) |
   | `{{release_id}}.sha256` | SHA256 checksums of the files |
   | `<image>.md` | README of the image, also in the next sections of this file |
   | `<image>.json` | SBOM: all Ubuntu and Python packages of the image, with their versions |
+  | `<image>.cdx.json` | SBOM in CycloneDX format, for vulnerability scanners, of the full image only (experimental) |
   | `<image>.Containerfile` | Containerfile of the image, also in the recipe |
   | `<image>.log` | Build log of the image |
   | `<image>.sif` | SIF image, on LUMI only |
-  | `{{image_build_name("full")}}-changes.json` | Package changes of the full image since the previous release, as JSON |
 
   ### How the images are built
 
@@ -322,6 +324,8 @@ files:
       - [GitHub release](https://github.com/lumi-ai-factory/laifs-container-recipes/releases/tag/{{release_id}})
       - [Recipe changes](https://github.com/lumi-ai-factory/laifs-container-recipes/compare/{{previous_release_id}}...{{release_id}})
       - [Known issues](https://github.com/lumi-ai-factory/laifs-container-recipes/issues?q=label%3A{{release_id}})
+      - [Test results](https://github.com/lumi-ai-factory/laifs-container-recipes-release-artifacts/blob/main/{{release_id}}/{{release_id}}-tests.md)
+      - [Vulnerability scan](https://github.com/lumi-ai-factory/laifs-container-recipes-release-artifacts/blob/main/{{release_id}}/{{release_id}}-scan.md) (experimental)
 
       ## Major updates
 
@@ -335,8 +339,6 @@ files:
       - Ubuntu base image is **[ubuntu:{{ images.rocm.ubuntu_tag }}](https://hub.docker.com/layers/library/ubuntu/{{ images.rocm.ubuntu_tag }}/)**
 
       <PACKAGE-CHANGES>
-
-      <SCAN-RESULTS>
 
   - name: "{{release_id}}-post.sh"
     desc: "Script for performing post-build actions"

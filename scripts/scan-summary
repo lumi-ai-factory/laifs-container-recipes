@@ -1,35 +1,14 @@
 #!/usr/bin/env python3
-"""Merge the Grype and Trivy reports of one image, as written by
-scripts/scan-image, into one list of its known vulnerabilities, as JSON.
+"""Merge the Grype and Trivy reports of one image, written by scan-image,
+into one list of its known vulnerabilities, as JSON.
 
-An advisory reported by both scanners, or under both a GHSA ID and its CVE,
-is listed once, under its CVE if it has one, with the higher of the
-scanners' severities and the versions that fix it. Its title is Trivy's,
-Grype's description of a GitHub advisory, which is short, or else the start
-of Grype's description of the CVE; Grype has no titles or descriptions of
-Ubuntu's advisories. Its link is Ubuntu's CVE tracker for Ubuntu
-packages, and the GitHub advisory, or else the CVE in NVD, for Python
-packages.
-
-Ubuntu's advisories are by source package, e.g. apt, which is often built
-into several packages, e.g. apt, apt-transport-https and libapt-pkg6.0t64.
-The summary of the critical and high ones lists each source package once,
-and counts each advisory once. The source of each package is in its purl
-(upstream=), which Grype keeps and Trivy doesn't.
-
-The advisories of the Linux kernel's header packages, linux-libc-dev and
-linux-headers-*, which Trivy matches by their source package linux, are left
-out: they concern the running kernel, which a container doesn't have.
-scan-image makes both scanners leave them out already; this also covers
-reports scanned without its Trivy policy.
-
-Versions are compared by the rules of the package type: Debian's for Ubuntu
-packages (python3-apt, or dpkg --compare-versions), PEP 440 for Python
-packages (the packaging library).
-
-The dates of the scanners' vulnerability databases are read from Grype's
-report and from <image>.trivy-db.json, Trivy's database metadata that
-scan-image saves next to Trivy's report.
+Each advisory is listed once per package, under its CVE if it has one. Its
+severity is that of the package's own advisory database, GitHub's for Python
+packages and Ubuntu's for Ubuntu packages, as Trivy does, or else the highest
+the scanners report, e.g. NVD's. Ubuntu's advisories are by source
+package, so the summary groups Ubuntu packages by their source and counts
+each advisory once. Kernel header packages are left out, as their advisories
+concern the host's kernel.
 
 Usage: scan-summary <image>.grype.json <image>.trivy.json > <image>-scan.json
 
@@ -38,18 +17,13 @@ Output:
   image       the image's name
   scanned     date of the scan
   scanners    {name: {version, database}}, database the date of the
-              scanner's vulnerability database, or null if unknown
-  totals      {critical, high}: the number of distinct critical and high
-              advisories
-  packages    the packages with critical or high advisories, Ubuntu's by
-              source package, the most severe first: [{name, type, version,
-              packages, critical, high, fixed_in, unfixed}], packages the
-              installed packages of the source package, fixed_in the version
-              that fixes those that have a fix, or null, unfixed the number
-              with no fix yet
-  advisories  all vulnerabilities, of every severity, by installed package:
-              [{package, source, type, version, id, aliases, severity, fixed,
-              title, link}], title null if neither scanner has one
+              scanner's database, or null
+  totals      {critical, high}, the number of distinct advisories
+  packages    those with critical or high advisories, the most severe first:
+              [{name, type, version, packages, critical, high, fixed_in,
+              unfixed}], packages the installed packages of a source package
+  advisories  all, by installed package: [{package, source, type, version,
+              id, aliases, severity, fixed, title, link}]
 """
 
 import functools
@@ -75,6 +49,10 @@ RANK = {severity: rank for rank, severity in enumerate(SEVERITIES)}
 # Priorities of the sources of an advisory's title, the highest wins
 TITLE_TRIVY, TITLE_GHSA, TITLE_CVE_DESCRIPTION = 3, 2, 1
 
+# The advisory database of each package type, whose severities are preferred:
+# Grype's namespace prefix and Trivy's SeveritySource
+OWN_DATABASE = {"python": ("github:", "ghsa"), "ubuntu": ("ubuntu:", "ubuntu")}
+
 
 class Finding(NamedTuple):
     """One advisory of one package, as one scanner reports it"""
@@ -84,6 +62,7 @@ class Finding(NamedTuple):
     version: str
     ids: list          # the advisory's IDs, the scanner's own first
     severity: str      # one of SEVERITIES
+    own_rating: bool   # severity from the package type's own database
     fixed: list        # versions that fix it
     title: str | None
     title_priority: int
@@ -112,10 +91,8 @@ def debian_compare(a, b):
 
 
 def compare_versions(kind, a, b):
-    """-1, 0 or 1 by the rules of the package type. Versions that are equal
-    by the rules, e.g. 1.0 and 1.0.0, or can't be compared, are ordered by
-    a simple rule and then as strings, so that the result doesn't depend on
-    the order they were found in."""
+    """-1, 0 or 1 by Debian's or PEP 440's rules, with a deterministic
+    tiebreak for versions equal by them, e.g. 1.0 and 1.0.0"""
     if a == b:
         return 0
     result = None
@@ -188,6 +165,7 @@ def grype_findings(report):
             version=artifact["version"],
             ids=[vuln["id"]] + [r["id"] for r in match.get("relatedVulnerabilities", [])],
             severity=severity(vuln.get("severity")),
+            own_rating=vuln.get("namespace", "").startswith(OWN_DATABASE[kind][0]),
             fixed=vuln.get("fix", {}).get("versions", []),
             title=title,
             title_priority=priority,
@@ -207,6 +185,7 @@ def trivy_findings(report):
                 version=vuln["InstalledVersion"],
                 ids=[vuln["VulnerabilityID"]] + vuln.get("VendorIDs", []),
                 severity=severity(vuln.get("Severity")),
+                own_rating=vuln.get("SeveritySource") == OWN_DATABASE[kind][1],
                 fixed=[f.strip() for f in (vuln.get("FixedVersion") or "").split(",")],
                 title=trivy_title(vuln["Title"]) if vuln.get("Title") else None,
                 title_priority=TITLE_TRIVY,
@@ -236,8 +215,7 @@ def merge(findings):
     """The advisories of the findings, each package's once, the most severe
     first, without those of kernel header packages"""
     findings = [f for f in findings if not is_kernel_headers(f)]
-    # The source packages, by package, of the findings that have one, for
-    # those that don't, e.g. Trivy's
+    # Source packages from the findings that have them, for those that don't
     sources = {(f.kind, f.package): f.source for f in findings if f.source}
     advisories = {}
     # Titles by advisory, shared by the packages it concerns
@@ -248,16 +226,22 @@ def merge(findings):
         entry = advisories.setdefault((f.kind, f.package, f.version, key), {
             "kind": f.kind, "package": f.package, "version": f.version, "id": key,
             "source": sources.get((f.kind, f.package), f.package),
-            "ids": set(), "severity": f.severity, "fixed": set(), "url": f.url,
+            "ids": set(), "severity": f.severity, "own_severity": None,
+            "fixed": set(), "url": f.url,
         })
         entry["ids"].update(ids)
         if RANK[f.severity] < RANK[entry["severity"]]:
             entry["severity"] = f.severity
+        if f.own_rating and f.severity != "UNKNOWN" and (
+                entry["own_severity"] is None or RANK[f.severity] < RANK[entry["own_severity"]]):
+            entry["own_severity"] = f.severity
         entry["fixed"].update(v for v in f.fixed if v)
         entry["url"] = entry["url"] or f.url
         if f.title and f.title_priority > titles.get(key, (0, None))[0]:
             titles[key] = (f.title_priority, f.title)
 
+    for a in advisories.values():
+        a["severity"] = a["own_severity"] or a["severity"]
     merged = []
     for a in sorted(advisories.values(), key=lambda a: (RANK[a["severity"]], a["package"], a["id"])):
         aliases = sorted(a["ids"] - {a["id"]})

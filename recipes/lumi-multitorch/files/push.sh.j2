@@ -4,22 +4,13 @@
     software_digest and image_digest_name(). -#}
 #!/bin/bash
 #
-# This script pushes the images of the release to the container registry.
-# Run it as the account that built the images, as the images are in its
-# Podman storage, after the post-build and test scripts and before the
-# release script ({{release_id}}-release.sh), which an admin account runs.
-# Working directory needs to be the build dir.
-#
-# Log in to the registry first: podman login {{release_registry_host}}
-#
-# Each image gets three tags: the exact build, the latest build with this
-# software digest, and the latest build. The layers are uploaded by the
-# first push only, the others add just the tag.
+# Pushes the images to {{release_registry_host}}, run in the build directory
+# as the account that built them, after podman login. See "Releasing" in
+# recipes/lumi-multitorch/README.md.
 
 set -eu
 
 # Check that all images are in this account's Podman storage before pushing
-# any of them
 missing=""
 {%- for type in image_variants %}
 podman image exists {{image_digest_name(type)}}:{{build_tag}} || missing="$missing {{image_digest_name(type)}}:{{build_tag}}"
@@ -29,7 +20,10 @@ if [ -n "$missing" ]; then
     echo "Run this script as the account that built them." >&2
     exit 1
 fi
-{% for type in image_variants %}
+
+# Three tags each: the build, the latest of the digest and the latest. Only
+# the first push uploads the layers.
+{%- for type in image_variants %}
 {%- for tag in [type ~ '-' ~ software_digest ~ '-' ~ build_tag, type ~ '-' ~ software_digest, type] %}
 podman push {{image_digest_name(type)}}:{{build_tag}} docker://{{release_registry_host}}/{{release_registry}}:{{tag}}
 {%- endfor %}

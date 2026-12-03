@@ -3,46 +3,22 @@
     build_tag, recipe_base_name and image_build_name(). -#}
 #!/bin/bash
 
-# This script is used for executing post-build tasks and should run after
-# the image builds complete and the release notes have been written.
-# Working directory needs to be the build dir.
-#
-# The SBOM file (<image>.json) and the README file (<image>.md) of each image
-# are written by scripts/build-images when the image is built.
-#
-# The script performs these actions:
-# - Finds the previous release from the git tags and fills it in the release
-#   notes.
-# - Fills in the package changes since the previous release in the release
-#   notes, in place of the <PACKAGE-CHANGES> line.
-# - Scans the full image for known vulnerabilities and fills in the results
-#   in the release notes, in place of the <SCAN-RESULTS> line.
-# - Runs the image tests with the test script (<release id>-test.sh) if the
-#   site specific settings (.env) are available.
-#
-# The release script writes the checksums of the release's files, after the
-# release notes have been edited.
+# Post-build tasks of the release, run in the build directory after the
+# images are built. See "Releasing" in recipes/{{recipe_base_name}}/README.md.
 
 release_notes="{{release_id}}-release.md"
 build_dir="$PWD"
 
-# The repository's scripts, e.g. scan-image, run as commands
 repo_root="$(realpath ../..)"
 PATH="$repo_root/scripts:$PATH"
 
-# Find the previous release: the release tag of this recipe,
-# {{recipe_base_name}}-<digest>-<build tag>, with the latest build tag before
-# this build's. Other tags, such as those of hotfixes, don't match. Comparing
-# build tags gives the same result after this release is tagged, and for
-# lightweight and annotated tags alike. Fetch the tags first with
-# git fetch --tags.
+# The previous release: the release tag with the latest build tag before
+# this build's, also once this release is tagged
 prev_release_id=$(git -C "$repo_root" tag --list '{{recipe_base_name}}-*' \
     | grep -E '^{{recipe_base_name}}-[a-z0-9]+-[0-9]{8}_[0-9]{6}$' \
     | awk -F- -v build_tag='{{build_tag}}' '$NF < build_tag { print $NF, $0 }' \
     | sort | tail -n 1 | cut -d' ' -f2)
 
-# Fill in the previous release in the release notes, e.g. in the link to the
-# recipe changes since it
 if [ -n "$prev_release_id" ]; then
     echo "Previous release: $prev_release_id"
     sed -i "s/<PREVIOUS-RELEASE-ID>/${prev_release_id}/g" "$release_notes"
@@ -50,14 +26,8 @@ else
     echo "Warning: no previous release tag found, run 'git fetch --tags'?" >&2
 fi
 
-# Replace the <PACKAGE-CHANGES> line of the release notes with the package
-# changes of the full image since the previous release. The previous
-# release's files are read from the clone of the release artifacts repo in
-# releases/. The changes are saved as JSON (<full image>-changes.json, part
-# of the release) and rendered as Markdown with
-# templates/lumi-multitorch-package-changes.j2. If they can't be added, the
-# placeholder stays, so that running this script again fills it in.
-changes_file="{{image_build_name("full")}}-changes.json"
+# Package changes of the full image since the previous release, whose SBOM
+# is in releases/, in place of the <PACKAGE-CHANGES> line
 prev_sbom="$repo_root/releases/${prev_release_id}/${prev_release_id/#{{recipe_base_name}}-/{{recipe_base_name}}-full-}.json"
 if ! grep -qx '<PACKAGE-CHANGES>' "$release_notes"; then
     echo "Skipping package changes: no <PACKAGE-CHANGES> line in $release_notes, already filled in?"
@@ -66,55 +36,46 @@ elif [ -z "$prev_release_id" ]; then
 elif [ ! -f "$prev_sbom" ]; then
     echo "Skipping package changes: $prev_sbom not found, update releases/ with git pull?"
 else
-    # j2render finds the template relative to the current directory, so run
-    # it in the repository root with the absolute path of the changes file.
-    # The release notes are changed only if both steps succeed.
+    # j2render finds the template relative to the current directory
+    changes_json="$(mktemp --suffix=.json)"
     changes_md="$(mktemp)"
     if package_version_diff.py \
-           "$prev_sbom" {{image_build_name("full")}}.json > "$changes_file" &&
+           "$prev_sbom" {{image_build_name("full")}}.json > "$changes_json" &&
        (cd "$repo_root" && j2render \
            recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-package-changes.j2 \
-           "$build_dir/$changes_file") > "$changes_md"; then
+           "$changes_json") > "$changes_md"; then
         sed -i -e "/^<PACKAGE-CHANGES>\$/{r $changes_md" -e 'd}' "$release_notes"
         echo "Package changes added to $release_notes"
     else
         echo "Error: package changes not added to $release_notes" >&2
     fi
-    rm -f "$changes_md"
+    rm -f "$changes_json" "$changes_md"
 fi
 
-# Replace the <SCAN-RESULTS> line of the release notes with the known
-# vulnerabilities of the full image. scripts/scan-image scans its SBOM with
-# Grype and Trivy, run with Podman, and writes their reports to
-# tmp/scan/{{release_id}}/. Of these, the release gets the merged results
-# (<full image>-scan.json) and the SBOM in CycloneDX format
-# (<full image>.cdx.json). The results are rendered as Markdown with
-# templates/lumi-multitorch-scan-results.j2, which leaves a <SCAN-NOTES> line
-# for notes written by hand. If they can't be added, the placeholder stays,
-# so that running this script again fills it in.
+# Vulnerability scan of the full image, to {{release_id}}-scan.md, skipped if
+# it exists so that its notes aren't lost. The reports stay in tmp/scan/;
+# the release gets only the CycloneDX SBOM.
+scan_results="{{release_id}}-scan.md"
 scan_name="{{image_build_name("full")}}"
 scan_dir="$repo_root/tmp/scan/{{release_id}}"
-if ! grep -qx '<SCAN-RESULTS>' "$release_notes"; then
-    echo "Skipping vulnerability scan: no <SCAN-RESULTS> line in $release_notes, already filled in?"
+if [ -f "$scan_results" ]; then
+    echo "Skipping vulnerability scan: $scan_results exists, delete it to scan again"
+elif scan-image full "$build_dir" > /dev/null &&
+     scan-summary \
+         "$scan_dir/$scan_name.grype.json" "$scan_dir/$scan_name.trivy.json" \
+         > "$scan_dir/$scan_name-scan.json" &&
+     cp "$scan_dir/$scan_name.cdx.json" . &&
+     (cd "$repo_root" && j2render \
+         recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-scan-results.j2 \
+         "$scan_dir/$scan_name-scan.json") > "$scan_results"; then
+    echo "Vulnerability scan written to $scan_results, write the notes on it in place of the <SCAN-NOTES> line"
 else
-    scan_md="$(mktemp)"
-    if scan-image full "$build_dir" > /dev/null &&
-       scan-summary \
-           "$scan_dir/$scan_name.grype.json" "$scan_dir/$scan_name.trivy.json" > "$scan_name-scan.json" &&
-       cp "$scan_dir/$scan_name.cdx.json" . &&
-       (cd "$repo_root" && j2render \
-           recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-scan-results.j2 \
-           "$build_dir/$scan_name-scan.json") > "$scan_md"; then
-        sed -i -e "/^<SCAN-RESULTS>\$/{r $scan_md" -e 'd}' "$release_notes"
-        echo "Vulnerability scan added to $release_notes, write the notes on it in place of the <SCAN-NOTES> line"
-    else
-        echo "Error: vulnerability scan not added to $release_notes" >&2
-    fi
-    rm -f "$scan_md"
+    # Leave no partial file, which would skip the scan on the next run
+    rm -f "$scan_results"
+    echo "Error: vulnerability scan failed, run this script again" >&2
 fi
 
-# Run image tests if the site specific settings are available, see
-# .env.example in the repository root
+# Image tests, if the site specific settings (.env) are available
 if [ -f "${LAIFS_ENV_FILE:-$repo_root/.env}" ]; then
     bash {{release_id}}-test.sh
 else
