@@ -11,8 +11,9 @@
                 unfixed}], the packages with critical or high advisories,
                 Ubuntu's by source package, packages its installed packages
     advisories  [{package, source, type, version, id, aliases, severity,
-                fixed, title, link}], all advisories, of which the critical
-                and high ones are listed with their links
+                fixed, title, link, own_database}], all advisories, of which
+                the critical and high ones are listed with their links,
+                own_database false if only NVD has it
 
     The <SCAN-NOTES> line is for notes written by hand, e.g. why a package
     isn't updated. The release script refuses to publish while it's there. -#}
@@ -36,7 +37,9 @@ Known critical and high vulnerabilities, by package, Ubuntu's by source
 package. An advisory reported by both scanners, under both a GHSA ID and its
 CVE, or in several packages built from the same source, is counted once.
 Severities are GitHub's for Python packages and Ubuntu's for Ubuntu
-packages, or else the highest the scanners report, e.g. from NVD. The
+packages, or else the highest the scanners report, e.g. from NVD.
+Advisories marked "NVD only" aren't in GitHub's advisory database yet, and
+are matched by NVD's version ranges, which are often broader. The
 advisories of the Linux kernel's header packages, e.g. `linux-libc-dev`, are
 left out, as a container runs on the host's kernel.
 
@@ -63,7 +66,7 @@ In total {{ totals.critical }} critical and {{ totals.high }} high, in {{ packag
 {% for a in listed %}
 {%- set prefix = a.source ~ ": " %}
 {%- set title = a.title[prefix | length:] if a.title and a.title.lower().startswith(prefix.lower()) else a.title %}
-- **[{{ a.id }}]({{ a.link }})** in `{{ a.source }}` `{{ a.version }}`
+- **[{{ a.id }}]({{ a.link }})**{{ " (NVD only)" if not a.own_database }} in `{{ a.source }}` `{{ a.version }}`
 {%- if title %}: {{ title }}{{ "" if title.endswith(".") else "." }}{% else %}.{% endif %}
 {%- if a.fixed %} Fixed in `{{ a.fixed | join("`, `") }}`.{% else %} No fix yet.{% endif %}
 {%- endfor %}

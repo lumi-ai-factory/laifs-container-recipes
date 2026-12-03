@@ -23,7 +23,8 @@ Output:
               [{name, type, version, packages, critical, high, fixed_in,
               unfixed}], packages the installed packages of a source package
   advisories  all, by installed package: [{package, source, type, version,
-              id, aliases, severity, fixed, title, link}]
+              id, aliases, severity, fixed, title, link, own_database}],
+              own_database false if only another database has it, e.g. NVD
 """
 
 import functools
@@ -50,7 +51,7 @@ RANK = {severity: rank for rank, severity in enumerate(SEVERITIES)}
 TITLE_TRIVY, TITLE_GHSA, TITLE_CVE_DESCRIPTION = 3, 2, 1
 
 # The advisory database of each package type, whose severities are preferred:
-# Grype's namespace prefix and Trivy's SeveritySource
+# Grype's namespace prefix and Trivy's DataSource and SeveritySource
 OWN_DATABASE = {"python": ("github:", "ghsa"), "ubuntu": ("ubuntu:", "ubuntu")}
 
 
@@ -62,6 +63,7 @@ class Finding(NamedTuple):
     version: str
     ids: list          # the advisory's IDs, the scanner's own first
     severity: str      # one of SEVERITIES
+    own_database: bool # found in the package type's own database
     own_rating: bool   # severity from the package type's own database
     fixed: list        # versions that fix it
     title: str | None
@@ -165,6 +167,7 @@ def grype_findings(report):
             version=artifact["version"],
             ids=[vuln["id"]] + [r["id"] for r in match.get("relatedVulnerabilities", [])],
             severity=severity(vuln.get("severity")),
+            own_database=vuln.get("namespace", "").startswith(OWN_DATABASE[kind][0]),
             own_rating=vuln.get("namespace", "").startswith(OWN_DATABASE[kind][0]),
             fixed=vuln.get("fix", {}).get("versions", []),
             title=title,
@@ -185,6 +188,7 @@ def trivy_findings(report):
                 version=vuln["InstalledVersion"],
                 ids=[vuln["VulnerabilityID"]] + vuln.get("VendorIDs", []),
                 severity=severity(vuln.get("Severity")),
+                own_database=vuln.get("DataSource", {}).get("ID") == OWN_DATABASE[kind][1],
                 own_rating=vuln.get("SeveritySource") == OWN_DATABASE[kind][1],
                 fixed=[f.strip() for f in (vuln.get("FixedVersion") or "").split(",")],
                 title=trivy_title(vuln["Title"]) if vuln.get("Title") else None,
@@ -227,9 +231,10 @@ def merge(findings):
             "kind": f.kind, "package": f.package, "version": f.version, "id": key,
             "source": sources.get((f.kind, f.package), f.package),
             "ids": set(), "severity": f.severity, "own_severity": None,
-            "fixed": set(), "url": f.url,
+            "fixed": set(), "url": f.url, "own_database": False,
         })
         entry["ids"].update(ids)
+        entry["own_database"] = entry["own_database"] or f.own_database
         if RANK[f.severity] < RANK[entry["severity"]]:
             entry["severity"] = f.severity
         if f.own_rating and f.severity != "UNKNOWN" and (
@@ -256,6 +261,7 @@ def merge(findings):
             "fixed": sorted(a["fixed"], key=version_sort_key(a["kind"])),
             "title": titles.get(a["id"], (0, None))[1],
             "link": link(a["kind"], [a["id"], *aliases], a["url"]),
+            "own_database": a["own_database"],
         })
     return merged
 
