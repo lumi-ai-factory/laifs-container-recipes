@@ -196,7 +196,10 @@ the **admin**, which has the SSH access to LUMI and the GitHub permissions.
    them in place of the `<SCAN-NOTES>` line, e.g. why a package with a fix
    isn't updated, or that an advisory doesn't apply to the image. The release
    script refuses to publish while the line is there. If the scan fails, the
-   `<SCAN-RESULTS>` line stays; run the post-build script again.
+   `<SCAN-RESULTS>` line stays; run the post-build script again. To scan
+   again later, e.g. because the release is delayed, put the
+   `<SCAN-RESULTS>` line back in place of the "Vulnerability scan" section
+   and run the post-build script.
 3. **Tag:** tag the commit the images were built from with the release ID,
    as an annotated tag, and push the tag. The commit is in the build log,
    `<release>.log`.
@@ -222,6 +225,8 @@ the **admin**, which has the SSH access to LUMI and the GitHub permissions.
      changes or the vulnerability scan aren't filled in the release notes,
      the notes on the scan aren't written (`<SCAN-NOTES>`), or an image's
      build tag isn't on Docker Hub, i.e. the push script hasn't run;
+   - warns if the vulnerability scan is more than 3 days old, and asks
+     whether to publish it anyway when run in a terminal;
    - writes the checksums of the files to publish to `<release>.sha256`, so
      that they include the edited release notes and the test results;
    - uploads the SIF images and the other files to the release directory on

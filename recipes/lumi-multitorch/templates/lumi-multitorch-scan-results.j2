@@ -4,9 +4,12 @@
 
     image       name of the image
     scanned     date of the scan
-    scanners    {name: version}
-    packages    [{name, type, version, critical, high, fixed_in, unfixed}],
-                the packages with critical or high vulnerabilities
+    scanners    {name: {version, database}}, database the date of the
+                scanner's vulnerability database, or null
+    totals      {critical, high}, the number of distinct advisories
+    packages    [{name, type, version, packages, critical, high, fixed_in,
+                unfixed}], the packages with critical or high advisories,
+                Ubuntu's by source package, packages its installed packages
 
     The <SCAN-NOTES> line is for notes written by hand, e.g. why a package
     isn't updated. The release script refuses to publish while it's there. -#}
@@ -14,25 +17,33 @@
 ## Vulnerability scan
 
 The SBOM of the full image was scanned on {{ scanned }} with
-{% for name, version in scanners.items() %}{{ name }} {{ version }}{{ " and " if not loop.last }}{% endfor %}.
+{% for name, scanner in scanners.items() -%}
+{{ name }} {{ scanner.version }}
+{%- if scanner.database %} (vulnerability database of {{ scanner.database }}){% endif %}
+{{- " and " if not loop.last }}
+{%- endfor %}.
 New advisories are published daily, so these are the results at the time of
-the release.
+the scan.
 {% if packages %}
-Known critical and high vulnerabilities, by package. An advisory reported by
-both scanners, or under both a GHSA ID and its CVE, is counted once. Fixed in:
-the version that fixes them, and how many have no fix yet.
+Known critical and high vulnerabilities, by package, Ubuntu's by source
+package. An advisory reported by both scanners, under both a GHSA ID and its
+CVE, or in several packages built from the same source, is counted once.
+Fixed in: the version that fixes them, and how many have no fix yet. The
+advisories of the Linux kernel's header packages, e.g. `linux-libc-dev`, are
+left out, as a container runs on the host's kernel.
 
 | Package | Type | Version | Critical | High | Fixed in |
 |---|---|---|---:|---:|---|
 {%- for p in packages %}
-| `{{ p.name }}` | {{ "Python" if p.type == "python" else "Ubuntu" }} | `{{ p.version }}` | {{ p.critical }} | {{ p.high }} |
+{%- set others = p.packages | reject("equalto", p.name) | list %}
+| `{{ p.name }}`
+{%- if others %} ({{ "also " if p.name in p.packages else "packages " }}`{{ others | join("`, `") }}`){% endif %} | {{ "Python" if p.type == "python" else "Ubuntu" }} | `{{ p.version }}` | {{ p.critical }} | {{ p.high }} |
 {%- if p.fixed_in %} `{{ p.fixed_in }}`{% endif %}
 {%- if p.fixed_in and p.unfixed %},{% endif %}
 {%- if p.unfixed %} {{ p.unfixed }} with no fix yet{% endif %} |
 {%- endfor %}
 
-In total {{ packages | sum(attribute="critical") }} critical and
-{{ packages | sum(attribute="high") }} high, in {{ packages | length }} packages.
+In total {{ totals.critical }} critical and {{ totals.high }} high, in {{ packages | length }} packages.
 {% else %}
 No known critical or high vulnerabilities.
 {% endif %}

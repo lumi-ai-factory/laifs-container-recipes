@@ -1,7 +1,7 @@
 {#- Release script of a lumi-multitorch build, included into the recipe
     template. Uses these names defined in the recipe template: release_id,
     build_tag, image_variants, release_registry, release_base_dir,
-    recipe_base_name and software_digest. -#}
+    recipe_base_name, software_digest and image_build_name(). -#}
 #!/bin/bash
 #
 # This script is used for executing release tasks and should run after
@@ -51,6 +51,23 @@ fi
 if grep -qx '<SCAN-NOTES>' {{release_id}}-release.md; then
     echo "Error: write the notes on the vulnerability scan in {{release_id}}-release.md in place of the <SCAN-NOTES> line" >&2
     exit 1
+fi
+
+# Warn about a vulnerability scan more than 3 days old, as advisories may
+# have been published since, and ask whether to publish it anyway when run
+# in a terminal
+scan_file="{{image_build_name("full")}}-scan.json"
+if [ -f "$scan_file" ]; then
+    scanned=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["scanned"])' "$scan_file")
+    age=$(( ($(date +%s) - $(date -d "$scanned" +%s)) / 86400 ))
+    if [ "$age" -gt 3 ]; then
+        echo "Warning: the vulnerability scan in {{release_id}}-release.md is from $scanned, $age days ago." >&2
+        echo "To scan again, put the <SCAN-RESULTS> line back in place of its \"Vulnerability scan\" section and run {{release_id}}-post.sh." >&2
+        if [ -t 0 ]; then
+            read -r -p "Publish the old scan anyway? [y/N] " answer
+            [[ $answer == [yY]* ]] || exit 1
+        fi
+    fi
 fi
 
 # Check that the push script has pushed every image, by its exact build tag,

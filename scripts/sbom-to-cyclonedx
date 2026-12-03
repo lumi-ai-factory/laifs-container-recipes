@@ -5,12 +5,17 @@ Reads the <image-name>.json SBOMs of the images ({"apt": [...], "pip": [...]}
 of names and versions) and writes them as CycloneDX 1.7 JSON with a purl for
 each package:
 
-  apt  pkg:deb/ubuntu/<name>@<version>?distro=ubuntu-<release>[&upstream=<source>]
+  apt  pkg:deb/ubuntu/<name>@<version>?distro=ubuntu-<release>[&upstream=<source>[@<source version>]]
   pip  pkg:pypi/<name>@<public version>
 
 Ubuntu's advisories are by source package, e.g. openssl for libssl3t64, so
 the source is looked up in Ubuntu's Packages.gz indexes, cached in
-tmp/scan/cache/ of the repository and refreshed daily if changed.
+tmp/scan/cache/ of the repository and refreshed daily if changed. Grype
+reads it from the purl, Trivy from the properties aquasecurity:trivy:SrcName
+and, if the source's version differs from the package's, e.g. gcc-defaults
+1.214ubuntu1 of gcc 4:13.2.0-7ubuntu1, SrcEpoch, SrcVersion and SrcRelease,
+as in Trivy's own SBOMs. Without them, Trivy would only match packages named
+like their source, and both would compare the package's version.
 
 Python versions are without their local label, e.g. 2.8.3 of
 2.8.3+lumi.aif.gfx90a.b664ea0, which is kept in the property
@@ -115,26 +120,41 @@ def refresh_index(path):
 
 
 def parse_index(path):
-    """{binary package: source package} of one package index, for the
-    packages whose source has another name"""
-    # Stanzas of "Package: <name>" and, if it differs from the package's
-    # name, "Source: <source> [(<version>)]"
+    """{binary package: [source package, {version: source version}]} of one
+    package index, for the packages whose source has another name or
+    version"""
+    # Stanzas of "Package: <name>", "Version: <version>" and, if the source's
+    # name or version differs from the package's, "Source: <source>
+    # [(<version>)]", separated by empty lines
     sources = {}
-    package = None
+
+    def add(stanza):
+        package, version, source = (stanza.get(k) for k in ("Package", "Version", "Source"))
+        if not (package and source):
+            return
+        name, *source_version = source.split()
+        entry = sources.setdefault(package, [name, {}])
+        entry[0] = name
+        if source_version and version:
+            entry[1][version] = source_version[0].strip("()")
+
+    stanza = {}
     with gzip.open(CACHE_DIR / path, "rt", encoding="utf-8", errors="replace") as f:
         for line in f:
-            if line.startswith("Package: "):
-                package = line[9:].strip()
-            elif line.startswith("Source: ") and package:
-                source = line[8:].split(" ", 1)[0].strip()
-                if source != package:
-                    sources[package] = source
+            if not line.strip():
+                add(stanza)
+                stanza = {}
+            elif line.startswith(("Package: ", "Version: ", "Source: ")):
+                key, value = line.split(": ", 1)
+                stanza[key] = value.strip()
+    add(stanza)
     return sources
 
 
 def ubuntu_sources(distro):
-    """{binary package: source package} from Ubuntu's package indexes, for
-    the packages whose source has another name"""
+    """{binary package: [source package, {version: source version}]} from
+    Ubuntu's package indexes, for the packages whose source has another name
+    or version"""
     version = distro.removeprefix("ubuntu-")
     if version not in UBUNTU_CODENAMES:
         sys.exit(f"Unknown Ubuntu release {version}; add its codename to UBUNTU_CODENAMES, or use -n")
@@ -149,26 +169,50 @@ def ubuntu_sources(distro):
         changed = any(list(pool.map(refresh_index, paths)))
 
     # The parsed indexes, rebuilt only when one of them changed
-    table = CACHE_DIR / f"sources-{codename}.json"
+    table = CACHE_DIR / f"source-packages-{codename}.json"
     if table.exists() and not changed:
         return json.loads(table.read_text())
     sources = {}
     for path in paths:
-        sources.update(parse_index(path))
+        for package, (name, versions) in parse_index(path).items():
+            entry = sources.setdefault(package, [name, {}])
+            entry[0] = name
+            entry[1].update(versions)
     tmp = table.with_suffix(".tmp")
     tmp.write_text(json.dumps(sources))
     tmp.replace(table)
     return sources
 
 
+def trivy_source_properties(source, source_version):
+    """Trivy's properties of a deb package's source, its version split as
+    in Trivy's own SBOMs, e.g. 14.2.0 and 4ubuntu2~24.04.1 of
+    14.2.0-4ubuntu2~24.04.1"""
+    properties = {"SrcName": source}
+    if source_version:
+        epoch, _, rest = source_version.rpartition(":") if ":" in source_version else ("", "", source_version)
+        upstream, _, revision = rest.rpartition("-") if "-" in rest else (rest, "", "")
+        if epoch:
+            properties["SrcEpoch"] = epoch
+        properties["SrcVersion"] = upstream
+        if revision:
+            properties["SrcRelease"] = revision
+    return [{"name": f"aquasecurity:trivy:{key}", "value": value} for key, value in properties.items()]
+
+
 def component(manager, package, distro, sources):
     """CycloneDX component of one package"""
     name, version = package["name"], package["version"]
+    properties = []
     if manager == "apt":
         # e.g. the epoch's ':' must be encoded
         purl = f"pkg:deb/ubuntu/{quote(name)}@{quote(version, safe='')}?distro={distro}"
-        if name in sources:
-            purl += f"&upstream={quote(sources[name], safe='')}"
+        source, source_versions = sources.get(name, (name, {}))
+        source_version = source_versions.get(version)
+        if source != name or source_version:
+            upstream = f"{source}@{source_version}" if source_version else source
+            purl += f"&upstream={quote(upstream, safe='')}"
+            properties += trivy_source_properties(source, source_version)
     elif manager == "pip":
         # Without the local label, see the docstring
         version = version.split("+", 1)[0]
@@ -184,7 +228,9 @@ def component(manager, package, distro, sources):
         "purl": purl,
     }
     if version != package["version"]:
-        result["properties"] = [{"name": BUILD_VERSION_PROPERTY, "value": package["version"]}]
+        properties.append({"name": BUILD_VERSION_PROPERTY, "value": package["version"]})
+    if properties:
+        result["properties"] = properties
     return result
 
 
@@ -271,7 +317,7 @@ def main():
         out = Path(args.output) if args.output else sbom_file.with_suffix(".cdx.json")
         out.write_text(text)
         upstream = sum("&upstream=" in c.get("purl", "") for c in bom["components"])
-        local = sum("properties" in c for c in bom["components"])
+        local = sum(any(p["name"] == BUILD_VERSION_PROPERTY for p in c.get("properties", [])) for c in bom["components"])
         print(f"{out}: {len(bom['components']) - 1} packages, {upstream} with a source package, "
               f"{local} with a local version, release {release or 'unknown'}", file=sys.stderr)
 
