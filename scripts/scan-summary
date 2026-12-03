@@ -38,12 +38,6 @@ from urllib.parse import parse_qs, urlsplit
 
 from packaging.version import InvalidVersion, Version
 
-try:
-    import apt_pkg
-    apt_pkg.init_system()
-except ImportError:
-    apt_pkg = None
-
 SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NEGLIGIBLE", "UNKNOWN"]
 RANK = {severity: rank for rank, severity in enumerate(SEVERITIES)}
 
@@ -79,10 +73,7 @@ def simple_version_key(version):
 
 
 def debian_compare(a, b):
-    """-1, 0 or 1 by Debian's rules, None if they can't be compared"""
-    if apt_pkg:
-        result = apt_pkg.version_compare(a, b)
-        return (result > 0) - (result < 0)
+    """-1, 0 or 1 by Debian's rules, with dpkg, None if it isn't installed"""
     try:
         for op, result in (("lt", -1), ("gt", 1)):
             if subprocess.run(["dpkg", "--compare-versions", a, op, b]).returncode == 0:
