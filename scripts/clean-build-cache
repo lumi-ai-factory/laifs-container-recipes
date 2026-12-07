@@ -16,7 +16,7 @@
 #   - all Podman images, containers and cached build steps (podman system
 #     reset), including those of other projects and of builds not released
 #     yet
-#   - the cache mounts (buildah prune), unless -k is given
+#   - the cache mounts in /var/tmp/buildah-cache-<uid>, unless -k is given
 #   - Apptainer's cache of image layers (apptainer cache clean)
 #   - tmp/apptainer, Apptainer's temp dir for large images, see build-images
 #
@@ -70,7 +70,7 @@ main() {
     if [ -n "$keep_mounts" ]; then
         show "Cache mounts: kept (-k)"
     else
-        show "Cache mounts (buildah prune)"
+        show "Cache mounts ($cache_root)"
         scripts/podman-cache-stats | sed 's/^/    /'
     fi
 
@@ -94,8 +94,8 @@ main() {
         [[ "$answer" == [yY] ]] || { echo "Nothing removed"; exit 1; }
     fi
 
-    # podman system reset may also remove the cache mounts, so move them out
-    # of the way to keep them
+    # podman system reset also removes the cache mounts, so move them out of
+    # the way to keep them
     if [ -n "$keep_mounts" ] && [ -d "$cache_root" ]; then
         mv "$cache_root" "$cache_root.keep"
         trap 'mv "$cache_root.keep" "$cache_root"' EXIT
@@ -111,8 +111,12 @@ main() {
             trap - EXIT
         fi
     else
-        show "Removing cache mounts"
-        buildah prune --force
+        # In case podman system reset left them. Some files are owned by a
+        # sub-UID, so remove them in Podman's user namespace.
+        if [ -d "$cache_root" ]; then
+            show "Removing cache mounts"
+            podman unshare rm -rf "$cache_root"
+        fi
     fi
 
     show "Removing Apptainer cache"

@@ -78,7 +78,6 @@ The build environment requires:
 - **Ubuntu 24.04 LTS**
 - **Packages**:
   - `apptainer`
-  - `buildah`
   - `jq`
   - `podman`
   - `python3-jinja2`
