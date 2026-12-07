@@ -301,17 +301,13 @@ RUN --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
   export DS_BUILD_FP_QUANTIZER=0; \
   export DS_BUILD_STRING="+lumi.aif.${GPU_ARCH}.dsops"; \
   #
-  # Silence the most frequent harmless warnings in DeepSpeed's HIP code
-  # (hipcc) and C++ code (g++), mostly from its headers, e.g. gemm_test_hip.h:
-  # ignored hipError_t return values (unused-value, unused-result), implicit
-  # capture of this by [=], deprecated in C++20 (deprecated-this-capture,
-  # deprecated), deprecated PyTorch APIs, e.g. Tensor.data<T>()
-  # (deprecated-declarations), "#pragma unroll", which g++ doesn't know
-  # (unknown-pragmas), and loops the compiler can't unroll (pass-failed).
-  # For g++, in CPPFLAGS, which setuptools adds to Python's default flags,
+  # Silence harmless warnings of DeepSpeed's HIP (hipcc) and C++ (g++) code
+  # and the PyTorch and pybind11 headers, e.g. ignored return values, [=]
+  # capturing this, deprecated APIs, unused variables, #pragma unroll in g++.
+  # For g++ in CPPFLAGS, which setuptools adds to Python's default flags,
   # unlike CFLAGS, which would replace them, e.g. -DNDEBUG.
-  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-deprecated-this-capture -Wno-deprecated-declarations -Wno-pass-failed"; \
-  export CPPFLAGS="-Wno-unused-result -Wno-deprecated -Wno-deprecated-declarations -Wno-unknown-pragmas"; \
+  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-deprecated-this-capture -Wno-deprecated-declarations -Wno-pass-failed -Wno-ignored-attributes -Wno-comment"; \
+  export CPPFLAGS="-Wno-unused-result -Wno-deprecated -Wno-deprecated-declarations -Wno-unknown-pragmas -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare -Wno-attributes -Wno-interference-size"; \
   #
   python -m pip wheel \
     "$src/deepspeed-${DEEPSPEED_VERSION}" \
