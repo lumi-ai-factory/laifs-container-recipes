@@ -16,6 +16,7 @@ OSV would sort after the public version, missing advisories "up to" it. The
 full version is in the property eu.lumi-ai-factory:build-version.
 
 Usage: sbom-to-cyclonedx [-d ubuntu-24.04] [-n] [-r release] [-o output] sbom.json ...
+       sbom-to-cyclonedx [-i registry/repository:tag@digest] [-s image.sif] image.cdx.json
 
   -d  Ubuntu release, default from the file name, e.g. u24 is 24.04
   -n  don't look up source packages, e.g. offline
@@ -23,12 +24,22 @@ Usage: sbom-to-cyclonedx [-d ubuntu-24.04] [-n] [-r release] [-o output] sbom.js
       for a patched release, its hotfix release
   -o  output file of one SBOM, - for stdout; default <image-name>.cdx.json
       next to each SBOM
+  -i  add the image's purl, from its reference in a registry with the
+      digest of its manifest, to a CycloneDX SBOM written by this script
+  -s  add the SIF image's SHA-256 to a CycloneDX SBOM written by this
+      script, as a reference to the SIF file in the same directory
 
-scripts/scan-image converts and scans an image's SBOM.
+The image's digest is known only after it's pushed, so -i and -s update
+the SBOM in place, keeping its serial number and incrementing its version.
+Then the SBOM identifies the exact image it describes.
+
+scripts/scan-image converts and scans an image's SBOM. The release script
+of a build adds the image's digest and SIF checksum.
 """
 
 import argparse
 import gzip
+import hashlib
 import json
 import re
 import subprocess
@@ -48,6 +59,10 @@ CACHE_MAX_AGE = 86400
 REPO_URL = "https://github.com/lumi-ai-factory/laifs-container-recipes"
 SUPPLIER = {"name": "LUMI AI Factory", "url": ["https://github.com/lumi-ai-factory"]}
 BUILD_VERSION_PROPERTY = "eu.lumi-ai-factory:build-version"
+# e.g. docker.io/lumiaifactory/lumi-multitorch:full-u24r72f21m50t213-20261203_073330@sha256:<64 hex digits>
+IMAGE_REFERENCE = re.compile(
+    r"(?P<repository>[^@:]+/(?P<name>[^/@:]+)):(?P<tag>[\w.-]+)@(?P<digest>sha256:[0-9a-f]{64})"
+)
 
 
 def release_tags():
@@ -267,14 +282,83 @@ def convert(sbom_file, distro, sources, release):
     }
 
 
+def image_purl(reference):
+    """purl of an image in a registry, as in the purl spec, e.g.
+    pkg:oci/lumi-multitorch@sha256%3A...?repository_url=docker.io/lumiaifactory/lumi-multitorch&tag=full-..."""
+    match = IMAGE_REFERENCE.fullmatch(reference)
+    if not match:
+        sys.exit(f"Not an image reference with a digest: {reference}, "
+                 "e.g. docker.io/<namespace>/<repository>:<tag>@sha256:<digest>")
+    return (f"pkg:oci/{match['name'].lower()}@{quote(match['digest'], safe='')}"
+            f"?repository_url={quote(match['repository'], safe='/')}&tag={quote(match['tag'], safe='')}")
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def add_image(bom_file, image, sif):
+    """Add the image's purl and the SIF image's SHA-256 to a CycloneDX SBOM,
+    in place. Running it again with the same image changes nothing."""
+    bom = json.loads(bom_file.read_text())
+    image_component = bom["metadata"]["component"]
+    before = json.dumps(image_component, sort_keys=True)
+
+    if image:
+        purl = image_purl(image)
+        image_component["bom-ref"] = purl
+        image_component["purl"] = purl
+    if sif:
+        if not sif.is_file():
+            sys.exit(f"{sif} not found")
+        # A relative URL, for the release directory with both files
+        reference = {
+            "type": "distribution",
+            "url": sif.name,
+            "comment": "SIF image, in the same directory as this SBOM",
+            "hashes": [{"alg": "SHA-256", "content": sha256_of(sif)}],
+        }
+        references = [
+            r for r in image_component.get("externalReferences", [])
+            if not (r["type"] == "distribution" and r["url"] == sif.name)
+        ]
+        image_component["externalReferences"] = references + [reference]
+
+    if json.dumps(image_component, sort_keys=True) == before:
+        print(f"{bom_file}: unchanged", file=sys.stderr)
+        return
+    # CycloneDX: a modified BOM keeps its serial number and gets the next version
+    bom["version"] = bom.get("version", 1) + 1
+    tmp = bom_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(bom, indent=2) + "\n")
+    tmp.replace(bom_file)
+    print(f"{bom_file}: version {bom['version']}, "
+          f"{'purl ' + image_component['purl'] if 'purl' in image_component else 'no purl'}"
+          f"{', SIF ' + sif.name if sif else ''}", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Convert the images' SBOMs to CycloneDX.")
     parser.add_argument("-d", "--distro", help="Ubuntu release, e.g. ubuntu-24.04, default from the file name")
     parser.add_argument("-n", "--no-sources", action="store_true", help="don't look up source packages")
     parser.add_argument("-r", "--release", help="GitHub release of the images, default from the file name if it's a tag")
     parser.add_argument("-o", "--output", help="output file with one SBOM, - for stdout")
+    parser.add_argument("-i", "--image", help="add the image's purl to a CycloneDX SBOM, from registry/repository:tag@digest")
+    parser.add_argument("-s", "--sif", type=Path, help="add the SIF image's SHA-256 to a CycloneDX SBOM")
     parser.add_argument("sboms", nargs="+", type=Path)
     args = parser.parse_args()
+
+    if args.image or args.sif:
+        if len(args.sboms) != 1 or not args.sboms[0].name.endswith(".cdx.json"):
+            sys.exit("-i and -s need exactly one CycloneDX SBOM, <image-name>.cdx.json")
+        if args.distro or args.no_sources or args.release or args.output:
+            sys.exit("-i and -s update a CycloneDX SBOM in place, without -d, -n, -r or -o")
+        add_image(args.sboms[0], args.image, args.sif)
+        return
 
     sboms = [f for f in args.sboms if not f.name.endswith(("-changes.json", "-scan.json", ".cdx.json"))]
     if args.output and len(sboms) != 1:

@@ -1,7 +1,8 @@
 {#- Release script of a lumi-multitorch build, included into the recipe
     template. Uses these names defined in the recipe template: release_id,
-    build_tag, image_variants, release_registry, release_base_dir,
-    recipe_base_name and software_digest. -#}
+    build_tag, image_variants, release_registry_host, release_registry,
+    release_base_dir, recipe_base_name, software_digest, image_build_name()
+    and image_registry_name(). -#}
 #!/bin/bash
 #
 # Publishes the release, run in the build directory as the admin account
@@ -55,17 +56,51 @@ if [ -n "$scanned" ]; then
     fi
 fi
 
-# Check that every image is on Docker Hub by its exact build tag
-missing=""
-{%- for type in image_variants %}
-{%- set tag = type ~ '-' ~ software_digest ~ '-' ~ build_tag %}
-curl -fsS -o /dev/null "https://hub.docker.com/v2/repositories/{{release_registry}}/tags/{{tag}}" || missing="$missing {{tag}}"
-{%- endfor %}
-if [ -n "$missing" ]; then
-    echo "Error: not on Docker Hub ({{release_registry}}):$missing" >&2
-    echo "Push the images first with {{release_id}}-push.sh, as the account that built them." >&2
+# Check that every image is on Docker Hub by its exact build tag, with the
+# digest that the push script wrote to <image>.digest
+problems=""
+for type in {{image_variants | join(" ")}}; do
+    tag="$type-{{software_digest}}-{{build_tag}}"
+    pushed=$(cat "{{recipe_base_name}}-$tag.digest" 2> /dev/null) || pushed="unknown (no .digest file)"
+    on_hub=$(curl -fsS "https://hub.docker.com/v2/repositories/{{release_registry}}/tags/$tag" 2> /dev/null | jq -er .digest) || on_hub="none"
+    [ "$pushed" = "$on_hub" ] || problems+="  $tag: pushed $pushed, on Docker Hub $on_hub"$'\n'
+done
+if [ -n "$problems" ]; then
+    echo "Error: images not on Docker Hub ({{release_registry}}) as pushed:" >&2
+    printf '%s' "$problems" >&2
+    echo "Push the images with {{release_id}}-push.sh, as the account that built them; it also writes the .digest files." >&2
     exit 1
 fi
+
+# The release tag on the build's commit, from the build log, created unless
+# it exists, and pushed. The next release's post-build script finds this
+# release by it.
+commit=$(sed -n 's/^ *git commit: //p' {{release_id}}.log | head -n 1)
+modified=$(sed -n 's/^ *modified files: *//p' {{release_id}}.log | head -n 1)
+[ -z "$modified" ] || echo "Warning: built with uncommitted changes, which the tag doesn't have: $modified" >&2
+(
+    cd "$repo_root"
+    git fetch --quiet --tags origin
+    commit=$(git rev-parse --verify --quiet "${commit:-none}^{commit}") \
+        || { echo "Error: the build's commit isn't in {{release_id}}.log or this repository" >&2; exit 1; }
+    if ! git rev-parse --verify --quiet refs/tags/{{release_id}} > /dev/null; then
+        # Pushing the tag would also push a commit that isn't on GitHub
+        [ -n "$(git branch -r --contains "$commit")" ] \
+            || { echo "Error: commit $commit isn't on GitHub, push it first" >&2; exit 1; }
+        git tag -a {{release_id}} -m "Release {{release_id}}" "$commit"
+    fi
+    [ "$(git rev-parse "{{release_id}}^{commit}")" = "$commit" ] \
+        || { echo "Error: tag {{release_id}} isn't on the build's commit $commit" >&2; exit 1; }
+    git push --quiet origin refs/tags/{{release_id}}
+)
+
+# The full image's digest on Docker Hub and the SIF image's SHA-256 in its
+# CycloneDX SBOM, which then identifies the exact image. Before the
+# checksums, since it changes the file.
+"$repo_root/scripts/sbom-to-cyclonedx" \
+    -i "{{release_registry_host}}/{{image_registry_name("full")}}@$(cat {{image_build_name("full")}}.digest)" \
+    -s {{image_build_name("full")}}.sif \
+    {{image_build_name("full")}}.cdx.json
 
 # Checksums of the published files, without the checksum file itself and
 # the unpublished OCI archives (.tar) and scripts (.sh)

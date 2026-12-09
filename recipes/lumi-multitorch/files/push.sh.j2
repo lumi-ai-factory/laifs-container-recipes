@@ -1,7 +1,7 @@
 {#- Push script of a lumi-multitorch build, included into the recipe
     template. Uses these names defined in the recipe template: release_id,
     build_tag, image_variants, release_registry_host, release_registry,
-    software_digest and image_digest_name(). -#}
+    software_digest, image_digest_name() and image_build_name(). -#}
 #!/bin/bash
 #
 # Pushes the images to {{release_registry_host}}, run in the build directory
@@ -22,10 +22,12 @@ if [ -n "$missing" ]; then
 fi
 
 # Three tags each: the build, the latest of the digest and the latest. Only
-# the first push uploads the layers.
+# the first push uploads the layers. The digest of each image's build tag
+# goes to <image>.digest, which the release script checks against Docker
+# Hub; the full image's also goes to its CycloneDX SBOM.
 {%- for type in image_variants %}
 {%- for tag in [type ~ '-' ~ software_digest ~ '-' ~ build_tag, type ~ '-' ~ software_digest, type] %}
-podman push {{image_digest_name(type)}}:{{build_tag}} docker://{{release_registry_host}}/{{release_registry}}:{{tag}}
+podman push {% if loop.first %}--digestfile {{image_build_name(type)}}.digest {% endif %}{{image_digest_name(type)}}:{{build_tag}} docker://{{release_registry_host}}/{{release_registry}}:{{tag}}
 {%- endfor %}
 {% endfor %}
 echo "Images pushed. Next, as the admin account: bash {{release_id}}-release.sh"
