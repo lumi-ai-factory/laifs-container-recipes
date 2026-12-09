@@ -1,0 +1,81 @@
+{#- Vulnerability scan of the full image, as Markdown, <release id>-scan.md
+    of the release. Rendered after the build with scripts/j2render from the
+    JSON of scripts/scan-summary, see post.sh.j2:
+
+    image       name of the image
+    scanned     date of the scan
+    scanners    {name: {version, database}}, database the date of the
+                scanner's vulnerability database, or null
+    totals      {critical, high}, the number of distinct advisories
+    packages    [{name, type, version, packages, critical, high, fixed_in,
+                unfixed}], the packages with critical or high advisories,
+                Ubuntu's by source package, packages its installed packages
+    advisories  [{package, source, type, version, id, aliases, severity,
+                fixed, title, link, own_database}], all advisories, of which
+                the critical and high ones are listed with their links,
+                own_database false if only NVD has it
+
+    The <SCAN-NOTES> line is for notes written by hand, e.g. why a package
+    isn't updated. The release script refuses to publish while it's there. -#}
+
+# Vulnerability scan of {{ image }}
+
+> [!NOTE]
+> **Experimental:** the scan, its summary and the CycloneDX SBOM are still
+> being tested, and their content and format may change in later releases.
+
+The SBOM of the full image was scanned on {{ scanned }} with
+{% for name, scanner in scanners.items() -%}
+{{ name }} {{ scanner.version }}
+{%- if scanner.database %} (vulnerability database of {{ scanner.database }}){% endif %}
+{{- " and " if not loop.last }}
+{%- endfor %}.
+New advisories are published daily, so these are the results at the time of
+the scan.
+{% if packages %}
+Known critical and high vulnerabilities, by package, Ubuntu's by source
+package. An advisory reported by both scanners, under both a GHSA ID and its
+CVE, or in several packages built from the same source, is counted once.
+Severities are GitHub's for Python packages and Ubuntu's for Ubuntu
+packages, or else the highest the scanners report, e.g. from NVD.
+Advisories marked "NVD only" aren't in GitHub's advisory database yet, and
+are matched by NVD's version ranges, which are often broader. The
+advisories of the Linux kernel's header packages, e.g. `linux-libc-dev`, are
+left out, as a container runs on the host's kernel.
+
+**Fixed in:** the version that fixes the package's advisories, and how many
+have no fix yet.
+
+| Package | Type | Version | Critical | High | Fixed in |
+|---|---|---|---:|---:|---|
+{%- for p in packages %}
+{%- set others = p.packages | reject("equalto", p.name) | list %}
+| `{{ p.name }}`
+{%- if others %} ({{ "also " if p.name in p.packages else "packages " }}`{{ others | join("`, `") }}`){% endif %} | {{ "Python" if p.type == "python" else "Ubuntu" }} | `{{ p.version }}` | {{ p.critical }} | {{ p.high }} |
+{%- if p.fixed_in %} `{{ p.fixed_in }}`{% endif %}
+{%- if p.fixed_in and p.unfixed %},{% endif %}
+{%- if p.unfixed %} {{ p.unfixed }} with no fix yet{% endif %} |
+{%- endfor %}
+
+In total {{ totals.critical }} critical and {{ totals.high }} high, in {{ packages | length }} packages.
+{%- for level in ["CRITICAL", "HIGH"] %}
+{%- set listed = advisories | selectattr("severity", "equalto", level) | unique(attribute="id") | list %}
+{%- if listed %}
+
+{{ level.capitalize() }}:
+{% for a in listed %}
+{%- set prefix = a.source ~ ": " %}
+{%- set title = a.title[prefix | length:] if a.title and a.title.lower().startswith(prefix.lower()) else a.title %}
+- **[{{ a.id }}]({{ a.link }})**{{ " (NVD only)" if not a.own_database }} in `{{ a.source }}` `{{ a.version }}`
+{%- if title %}: {{ title }}{{ "" if title.endswith(".") else "." }}{% else %}.{% endif %}
+{%- if a.fixed %} Fixed in `{{ a.fixed | join("`, `") }}`.{% else %} No fix yet.{% endif %}
+{%- endfor %}
+{%- endif %}
+{%- endfor %}
+{% else %}
+No known critical or high vulnerabilities.
+{% endif %}
+<SCAN-NOTES>
+
+The SBOM of the full image in CycloneDX format, for other scanners, is in
+`{{ image }}.cdx.json`.

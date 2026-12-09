@@ -42,7 +42,6 @@ RUN set -ue; \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/*
 
-ARG TORCH_PIP_PACKAGES
 ARG TORCH_ROCM_VERSION
 
 # Triton package name: triton-rocm on PyTorch's ROCm wheel index, triton on
@@ -60,13 +59,20 @@ RUN set -ue; \
   # eMudhra emSign CA incident (2026-10): older pip and certifi still trust
   # the emSign root, whose intermediate CAs had insecure private keys.
   pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"; \
-  pip install --upgrade "certifi>=2026.10.19"; \
+  pip install --upgrade pip "certifi>=2026.10.19"; \
   #
-  pip install ${TORCH_PIP_PACKAGES} && \
   pip install \
     ${TRITON_PACKAGE}==${TRITON_VERSION} \
     --index-url ${TRITON_PIP_URL} && \
-  pip install /opt/rocm/share/amd_smi
+  pip install /opt/rocm/share/amd_smi; \
+  #
+  # Remove the binaries and libraries of Triton's NVIDIA backend (ptxas,
+  # CUPTI, about 200 MB), which only compile and profile for NVIDIA GPUs.
+  # Its Python code stays: Triton loads every backend listed in its package
+  # metadata, and fails to import if one is missing.
+  triton_dir="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/triton"; \
+  rm -rf "$triton_dir/backends/nvidia/bin" "$triton_dir/backends/nvidia/lib"; \
+  python -c "from triton.backends import backends; assert 'amd' in backends, sorted(backends)"
 
 ARG TORCH_GPU_ARCH
 ARG TORCH_VERSION
@@ -175,16 +181,9 @@ RUN set -e; \
 # force all RCCL streams to be high priority
 ENV TORCH_NCCL_HIGH_PRIORITY=1
 
-# Load AMD SMI before ROCm SMI. PyTorch 2.13 links librocm_smi64, and once
-# it is loaded, AMD SMI (the amdsmi Python module) finds no GPUs in the same
-# process. torch.cuda.device_count() then returns 0, and vLLM doesn't detect
-# the ROCm platform. Loading libamd_smi first avoids this, and ROCm SMI still
-# works. Remove when ROCm SMI and AMD SMI no longer conflict.
-# ENV LD_PRELOAD=/opt/rocm/lib/libamd_smi.so
-
 ENV VIRTUAL_ENV="/opt/venv"
 ENV PATH="/opt/venv/bin:$PATH"
-ENV PYTHONPATH="/opt/venv/lib/python3.12/site-packages:$PYTHONPATH"
+ENV PYTHONPATH="/opt/venv/lib/python3.12/site-packages"
 
 RUN printf '#!/usr/bin/env bash\n\
 if [ "${SLURM_NNODES}" = 1 ] && [ -z "${SLURM_GPUS_ON_NODE}" ]; then\n\

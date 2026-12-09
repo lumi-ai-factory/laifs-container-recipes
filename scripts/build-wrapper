@@ -1,13 +1,49 @@
 #!/bin/bash
+#
+# Render a recipe, build its images and write the build artifacts to a new
+# build directory builds/<recipe name>-<timestamp>/.
+#
+# Usage: build-wrapper <recipe>
+#        build-wrapper <template> <vars> [readme template]
+
+usage() {
+    echo "Usage: build-wrapper <recipe>" >&2
+    echo "       build-wrapper <template> <vars> [readme template]" >&2
+    exit 1
+}
 
 main() {
     # Set shell options
     set -euo pipefail
 
     # Get build args
-    TEMPLATE=$1
-    VARS=$2
-    README_J2="${3:-}"
+    case $# in
+        1)
+            local recipe
+            recipe=$(basename "$1")
+            local recipe_dir="recipes/$recipe"
+            TEMPLATE="$recipe_dir/$recipe-template.yaml.j2"
+            VARS="$recipe_dir/$recipe-vars.yaml"
+            README_J2="$recipe_dir/$recipe-readme.j2"
+            [[ -f "$README_J2" ]] || README_J2=""
+            ;;
+        2|3)
+            TEMPLATE=$1
+            VARS=$2
+            README_J2="${3:-}"
+            ;;
+        *)
+            usage
+            ;;
+    esac
+
+    local f
+    for f in "$TEMPLATE" "$VARS" $README_J2; do
+        if [[ ! -f "$f" ]]; then
+            echo "Error: $f not found" >&2
+            usage
+        fi
+    done
 
     # Define build vars
     START_EPOCH=$(date +%s)
@@ -50,20 +86,6 @@ main() {
 
     echo "$(date +'%Y%m%d %H:%M:%S') generating recipe from template and vars file" | tee -a $build_log
     scripts/render-recipe $BUILD_TAG $TEMPLATE $VARS $README_J2 > $recipe_file
-
-    # TODO: Implement previous release detection inside scripts/render-recipe, 
-    # so that the release notes template can be updated with the previous release ID.
-    # For now, we do it here.
-    #
-    # Update previous release in the release notes template. The recipe
-    # name ends with the software digest, so drop it to match all releases
-    # of this recipe (e.g. lumi-multitorch-*).
-    PREV_RELEASE_ID=$(git tag --list "${NAME%-*}-*" --sort=-creatordate | head -n 1)
-    if [[ -n "$PREV_RELEASE_ID" ]]; then
-        sed -i "s/<PREVIOUS-RELEASE-ID>/${PREV_RELEASE_ID}/" "$recipe_file"
-    else
-        echo "Warning: no previous release tag found for ${NAME%-*}, run 'git fetch --tags'?" | tee -a $build_log
-    fi
 
     echo "$(date +'%Y%m%d %H:%M:%S') sha256 sums for the template, vars and final recipe are:" | tee -a $build_log
     sha256sum $TEMPLATE $VARS $recipe_file | sed -e 's/^/    /' | tee -a $build_log

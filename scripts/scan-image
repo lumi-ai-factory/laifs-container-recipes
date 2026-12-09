@@ -1,0 +1,127 @@
+#!/bin/bash
+#
+# Scan an image of a local build for known vulnerabilities: convert its SBOM
+# to CycloneDX with sbom-to-cyclonedx and scan it with Grype and Trivy, run
+# with Podman.
+#
+# Usage: scripts/scan-image [-a] [-s grype|trivy|all] [image] [build dir]
+#
+#   image      image of the build, default full
+#   build dir  default the latest build under builds/ with the image's SBOM
+#   -a         show all severities, not only high and critical
+#   -s         scanner, default all
+#
+# Writes the SBOM and the reports, with all severities, to tmp/scan/<build>/,
+# outside the published build directory, and caches the scanners' databases
+# in tmp/scan/cache/. Set GRYPE_IMAGE or TRIVY_IMAGE for other versions.
+
+set -euo pipefail
+
+GRYPE_IMAGE="${GRYPE_IMAGE:-docker.io/anchore/grype:v0.122.1}"
+TRIVY_IMAGE="${TRIVY_IMAGE:-docker.io/aquasec/trivy:0.77.0}"
+
+usage() {
+    sed -n '/^# Usage/,/^#   -s/s/^# \{0,1\}//p' "$0" >&2
+    exit 1
+}
+
+scanner=all
+all_severities=false
+while getopts "as:h" opt; do
+    case $opt in
+        a) all_severities=true ;;
+        s) scanner=$OPTARG ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+case $scanner in grype|trivy|all) ;; *) usage ;; esac
+[[ $# -le 2 ]] || usage
+
+image=${1:-full}
+repo_dir="$(realpath "$(dirname "$(realpath "$0")")/..")"
+
+# The image's SBOM in a build directory, e.g.
+# builds/lumi-multitorch-u24r72f21m50t213-20261201_180747/lumi-multitorch-full-u24r72f21m50t213-20261201_180747.json
+find_sbom() {
+    local build_dir=$1
+    local tag=${build_dir##*-}
+    find "$build_dir" -maxdepth 1 -name "*-${image}-*-${tag}.json" ! -name '*-changes.json' | head -1
+}
+
+if [[ $# -eq 2 ]]; then
+    build_dir=${2%/}
+    sbom=$(find_sbom "$build_dir")
+else
+    # The latest build by its build tag, the end of the directory name
+    sbom=""
+    for dir in $(ls -d "$repo_dir"/builds/*/ 2>/dev/null | awk -F- '{print $NF "\t" $0}' | sort -r | cut -f2); do
+        build_dir=${dir%/}
+        sbom=$(find_sbom "$build_dir")
+        [[ -n $sbom ]] && break
+    done
+fi
+if [[ -z $sbom ]]; then
+    if [[ $# -eq 2 ]]; then
+        echo "Error: no SBOM of image $image in $build_dir" >&2
+    else
+        echo "Error: no build under builds/ has an SBOM of image $image (yet)" >&2
+    fi
+    exit 1
+fi
+
+out_dir="$repo_dir/tmp/scan/$(basename "$build_dir")"
+cache_dir="$repo_dir/tmp/scan/cache"
+mkdir -p "$out_dir" "$cache_dir/grype" "$cache_dir/trivy"
+name=$(basename "$sbom" .json)
+echo "Scanning $sbom" >&2
+
+"$repo_dir/scripts/sbom-to-cyclonedx" -o "$out_dir/$name.cdx.json" "$sbom"
+
+if [[ $scanner == grype || $scanner == all ]]; then
+    echo "== Grype ($GRYPE_IMAGE)" >&2
+    podman run --rm -v "$out_dir":/scan:Z -v "$cache_dir/grype":/cache:Z \
+        -e GRYPE_DB_CACHE_DIR=/cache "$GRYPE_IMAGE" \
+        "sbom:/scan/$name.cdx.json" -q -o "json=/scan/$name.grype.json"
+    # Grype can't filter its table by severity, so make it from the report
+    jq -r --argjson all "$all_severities" '
+        ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"] as $order
+        | ["NAME", "INSTALLED", "FIXED IN", "TYPE", "VULNERABILITY", "SEVERITY"],
+          (.matches
+           | map(select($all or .vulnerability.severity == "Critical" or .vulnerability.severity == "High"))
+           | sort_by(.vulnerability.severity as $s | ($order | index($s)) // 99, .artifact.name)[]
+           | [.artifact.name, .artifact.version,
+              ((.vulnerability.fix.versions // []) | join(", ") | if . == "" then "-" else . end),
+              .artifact.type, .vulnerability.id, .vulnerability.severity])
+        | @tsv' "$out_dir/$name.grype.json" | column -t -s $'\t'
+fi
+
+if [[ $scanner == trivy || $scanner == all ]]; then
+    echo "== Trivy ($TRIVY_IMAGE)" >&2
+    # Leave out kernel header packages, which Trivy matches to all advisories
+    # of the kernel, though a container runs on the host's. Grype does by
+    # default (match-upstream-kernel-headers: false).
+    cat > "$out_dir/trivy-ignore.rego" <<'EOF'
+package trivy
+
+import rego.v1
+
+default ignore := false
+
+# Kernel header packages: their advisories concern the running kernel
+ignore if input.PkgName == "linux-libc-dev"
+
+ignore if startswith(input.PkgName, "linux-headers-")
+EOF
+    podman run --rm -v "$out_dir":/scan:Z -v "$cache_dir/trivy":/root/.cache:Z "$TRIVY_IMAGE" \
+        sbom --scanners vuln -q --ignore-policy /scan/trivy-ignore.rego \
+        --format json --output "/scan/$name.trivy.json" "/scan/$name.cdx.json"
+    # For scan-summary: Trivy's report lacks the date of its database
+    cp "$cache_dir/trivy/trivy/db/metadata.json" "$out_dir/$name.trivy-db.json"
+    severity=HIGH,CRITICAL
+    $all_severities && severity=UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+    podman run --rm -v "$out_dir":/scan:Z "$TRIVY_IMAGE" \
+        convert -q --severity "$severity" --format table "/scan/$name.trivy.json"
+fi
+
+echo "Reports in $out_dir" >&2

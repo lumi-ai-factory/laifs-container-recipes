@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Merge the Grype and Trivy reports of one image, written by scan-image,
+into one list of its known vulnerabilities, as JSON.
+
+Each advisory is listed once per package, under its CVE if it has one. Its
+severity is that of the package's own advisory database, GitHub's for Python
+packages and Ubuntu's for Ubuntu packages, as Trivy does, or else the highest
+the scanners report, e.g. NVD's. Ubuntu's advisories are by source
+package, so the summary groups Ubuntu packages by their source and counts
+each advisory once. Kernel header packages are left out, as their advisories
+concern the host's kernel.
+
+Usage: scan-summary <image>.grype.json <image>.trivy.json > <image>-scan.json
+
+Output:
+
+  image       the image's name
+  scanned     date of the scan
+  scanners    {name: {version, database}}, database the date of the
+              scanner's database, or null
+  totals      {critical, high}, the number of distinct advisories
+  packages    those with critical or high advisories, the most severe first:
+              [{name, type, version, packages, critical, high, fixed_in,
+              unfixed}], packages the installed packages of a source package
+  advisories  all, by installed package: [{package, source, type, version,
+              id, aliases, severity, fixed, title, link, own_database}],
+              own_database false if only another database has it, e.g. NVD
+"""
+
+import functools
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import parse_qs, urlsplit
+
+from packaging.version import InvalidVersion, Version
+
+SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NEGLIGIBLE", "UNKNOWN"]
+RANK = {severity: rank for rank, severity in enumerate(SEVERITIES)}
+
+# Priorities of the sources of an advisory's title, the highest wins
+TITLE_TRIVY, TITLE_GHSA, TITLE_CVE_DESCRIPTION = 3, 2, 1
+
+# The advisory database of each package type, whose severities are preferred:
+# Grype's namespace prefix and Trivy's DataSource and SeveritySource
+OWN_DATABASE = {"python": ("github:", "ghsa"), "ubuntu": ("ubuntu:", "ubuntu")}
+
+
+class Finding(NamedTuple):
+    """One advisory of one package, as one scanner reports it"""
+    kind: str          # "python" or "ubuntu"
+    package: str
+    source: str | None # the source package of an Ubuntu package, if known
+    version: str
+    ids: list          # the advisory's IDs, the scanner's own first
+    severity: str      # one of SEVERITIES
+    own_database: bool # found in the package type's own database
+    own_rating: bool   # severity from the package type's own database
+    fixed: list        # versions that fix it
+    title: str | None
+    title_priority: int
+    url: str | None    # the scanner's link, if no better one can be made
+
+
+def simple_version_key(version):
+    """Sort key of a version that the package type's rules can't compare,
+    numerically by its parts, e.g. 2.10 after 2.9"""
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part)
+            for part in re.split(r"[.+~:-]", version)]
+
+
+def debian_compare(a, b):
+    """-1, 0 or 1 by Debian's rules, with dpkg, None if it isn't installed"""
+    try:
+        for op, result in (("lt", -1), ("gt", 1)):
+            if subprocess.run(["dpkg", "--compare-versions", a, op, b]).returncode == 0:
+                return result
+    except OSError:
+        return None
+    return 0
+
+
+def compare_versions(kind, a, b):
+    """-1, 0 or 1 by Debian's or PEP 440's rules, with a deterministic
+    tiebreak for versions equal by them, e.g. 1.0 and 1.0.0"""
+    if a == b:
+        return 0
+    result = None
+    if kind == "python":
+        try:
+            va, vb = Version(a), Version(b)
+            result = (va > vb) - (va < vb)
+        except InvalidVersion:
+            pass
+    elif kind == "ubuntu":
+        result = debian_compare(a, b)
+    if not result:
+        ka, kb = simple_version_key(a), simple_version_key(b)
+        result = (ka > kb) - (ka < kb) or (a > b) - (a < b)
+    return result
+
+
+def version_sort_key(kind):
+    return functools.cmp_to_key(lambda a, b: compare_versions(kind, a, b))
+
+
+def severity(value):
+    value = (value or "UNKNOWN").upper()
+    return value if value in RANK else "UNKNOWN"
+
+
+def purl_source(purl):
+    """The source package of a deb purl, e.g. apt of
+    pkg:deb/ubuntu/libapt-pkg6.0t64@2.8.3?distro=ubuntu-24.04&upstream=apt"""
+    upstream = parse_qs(urlsplit(purl or "").query).get("upstream")
+    return upstream[0].split("@")[0] if upstream else None
+
+
+def trivy_title(title):
+    """Trivy's title without its repeated prefix, e.g. "Pillow: Heap buffer
+    overflow ..." of "pillow: Pillow: Heap buffer overflow ...", or "gnutls:
+    Information disclosure ..." of "gnutls: gnutls: Information disclosure ..."
+    """
+    return re.sub(r"^([^:]+): (?=\1: )", "", title, flags=re.IGNORECASE)
+
+
+def short_description(description, length=140):
+    """The start of a CVE's description, as its title, without an
+    introduction, e.g. "Pillow is a Python imaging library."
+    """
+    text = re.sub(r"^[^.]{1,80}? is an? [^.]*\.\s+", "", " ".join(description.split()))
+    sentence = re.split(r"(?<=[a-z0-9)])\.\s", text, maxsplit=1)[0].rstrip(".")
+    if len(sentence) <= length:
+        return sentence
+    return sentence[:length].rsplit(" ", 1)[0] + " ..."
+
+
+def grype_findings(report):
+    for match in report.get("matches", []):
+        vuln, artifact = match["vulnerability"], match["artifact"]
+        kind = "python" if artifact["type"] == "python" else "ubuntu"
+        # Grype's descriptions of GitHub advisories are short titles, those
+        # of CVEs long descriptions
+        description = vuln.get("description")
+        if not description:
+            title, priority = None, 0
+        elif vuln["id"].startswith("GHSA-"):
+            title, priority = description, TITLE_GHSA
+        else:
+            title, priority = short_description(description), TITLE_CVE_DESCRIPTION
+        yield Finding(
+            kind=kind,
+            package=artifact["name"],
+            source=purl_source(artifact.get("purl")) if kind == "ubuntu" else None,
+            version=artifact["version"],
+            ids=[vuln["id"]] + [r["id"] for r in match.get("relatedVulnerabilities", [])],
+            severity=severity(vuln.get("severity")),
+            own_database=vuln.get("namespace", "").startswith(OWN_DATABASE[kind][0]),
+            own_rating=vuln.get("namespace", "").startswith(OWN_DATABASE[kind][0]),
+            fixed=vuln.get("fix", {}).get("versions", []),
+            title=title,
+            title_priority=priority,
+            url=vuln.get("dataSource"),
+        )
+
+
+def trivy_findings(report):
+    for result in report.get("Results", []):
+        kind = "python" if result.get("Class") == "lang-pkgs" else "ubuntu"
+        for vuln in result.get("Vulnerabilities") or []:
+            purl = vuln.get("PkgIdentifier", {}).get("PURL")
+            yield Finding(
+                kind=kind,
+                package=vuln["PkgName"],
+                source=(vuln.get("SrcName") or purl_source(purl)) if kind == "ubuntu" else None,
+                version=vuln["InstalledVersion"],
+                ids=[vuln["VulnerabilityID"]] + vuln.get("VendorIDs", []),
+                severity=severity(vuln.get("Severity")),
+                own_database=vuln.get("DataSource", {}).get("ID") == OWN_DATABASE[kind][1],
+                own_rating=vuln.get("SeveritySource") == OWN_DATABASE[kind][1],
+                fixed=[f.strip() for f in (vuln.get("FixedVersion") or "").split(",")],
+                title=trivy_title(vuln["Title"]) if vuln.get("Title") else None,
+                title_priority=TITLE_TRIVY,
+                url=vuln.get("PrimaryURL"),
+            )
+
+
+def link(kind, ids, fallback):
+    """The most relevant page of an advisory"""
+    cve = next((i for i in ids if i.startswith("CVE-")), None)
+    ghsa = next((i for i in ids if i.startswith("GHSA-")), None)
+    if kind == "ubuntu" and cve:
+        return f"https://ubuntu.com/security/{cve}"
+    if kind == "python" and ghsa:
+        return f"https://github.com/advisories/{ghsa}"
+    if cve:
+        return f"https://nvd.nist.gov/vuln/detail/{cve}"
+    return fallback
+
+
+def is_kernel_headers(finding):
+    return finding.kind == "ubuntu" and (
+        finding.package == "linux-libc-dev" or finding.package.startswith("linux-headers-"))
+
+
+def merge(findings):
+    """The advisories of the findings, each package's once, the most severe
+    first, without those of kernel header packages"""
+    findings = [f for f in findings if not is_kernel_headers(f)]
+    # Source packages from the findings that have them, for those that don't
+    sources = {(f.kind, f.package): f.source for f in findings if f.source}
+    advisories = {}
+    # Titles by advisory, shared by the packages it concerns
+    titles = {}
+    for f in findings:
+        ids = [i for i in dict.fromkeys(f.ids) if i]
+        key = next((i for i in ids if i.startswith("CVE-")), ids[0])
+        entry = advisories.setdefault((f.kind, f.package, f.version, key), {
+            "kind": f.kind, "package": f.package, "version": f.version, "id": key,
+            "source": sources.get((f.kind, f.package), f.package),
+            "ids": set(), "severity": f.severity, "own_severity": None,
+            "fixed": set(), "url": f.url, "own_database": False,
+        })
+        entry["ids"].update(ids)
+        entry["own_database"] = entry["own_database"] or f.own_database
+        if RANK[f.severity] < RANK[entry["severity"]]:
+            entry["severity"] = f.severity
+        if f.own_rating and f.severity != "UNKNOWN" and (
+                entry["own_severity"] is None or RANK[f.severity] < RANK[entry["own_severity"]]):
+            entry["own_severity"] = f.severity
+        entry["fixed"].update(v for v in f.fixed if v)
+        entry["url"] = entry["url"] or f.url
+        if f.title and f.title_priority > titles.get(key, (0, None))[0]:
+            titles[key] = (f.title_priority, f.title)
+
+    for a in advisories.values():
+        a["severity"] = a["own_severity"] or a["severity"]
+    merged = []
+    for a in sorted(advisories.values(), key=lambda a: (RANK[a["severity"]], a["package"], a["id"])):
+        aliases = sorted(a["ids"] - {a["id"]})
+        merged.append({
+            "package": a["package"],
+            "source": a["source"],
+            "type": a["kind"],
+            "version": a["version"],
+            "id": a["id"],
+            "aliases": aliases,
+            "severity": a["severity"],
+            "fixed": sorted(a["fixed"], key=version_sort_key(a["kind"])),
+            "title": titles.get(a["id"], (0, None))[1],
+            "link": link(a["kind"], [a["id"], *aliases], a["url"]),
+            "own_database": a["own_database"],
+        })
+    return merged
+
+
+def summarize(advisories):
+    """The packages with critical or high advisories, Ubuntu's by source
+    package, the most severe first, and the number of distinct critical and
+    high advisories"""
+    severe = [a for a in advisories if a["severity"] in ("CRITICAL", "HIGH")]
+
+    groups = {}
+    for a in severe:
+        group = groups.setdefault((a["type"], a["source"]), {
+            "versions": set(), "packages": set(), "severity": {}, "fixed": {},
+        })
+        group["versions"].add(a["version"])
+        group["packages"].add(a["package"])
+        # Each advisory once, with its highest severity and latest fix among
+        # the packages
+        if RANK[a["severity"]] < RANK[group["severity"].get(a["id"], "UNKNOWN")]:
+            group["severity"][a["id"]] = a["severity"]
+        if a["fixed"]:
+            group["fixed"].setdefault(a["id"], []).append(a["fixed"][-1])
+
+    packages = []
+    for (kind, source), group in groups.items():
+        by_version = version_sort_key(kind)
+        fixes = [max(versions, key=by_version) for versions in group["fixed"].values()]
+        levels = list(group["severity"].values())
+        packages.append({
+            "name": source,
+            "type": kind,
+            "version": ", ".join(sorted(group["versions"], key=by_version)),
+            "packages": sorted(group["packages"]),
+            "critical": levels.count("CRITICAL"),
+            "high": levels.count("HIGH"),
+            "fixed_in": max(fixes, key=by_version) if fixes else None,
+            "unfixed": len(group["severity"].keys() - group["fixed"].keys()),
+        })
+    packages.sort(key=lambda p: (-p["critical"], -p["high"], p["name"]))
+
+    highest = {}
+    for a in severe:
+        if RANK[a["severity"]] < RANK[highest.get(a["id"], "UNKNOWN")]:
+            highest[a["id"]] = a["severity"]
+    levels = list(highest.values())
+    totals = {"critical": levels.count("CRITICAL"), "high": levels.count("HIGH")}
+    return packages, totals
+
+
+def trivy_database(trivy_file):
+    """The date of Trivy's vulnerability database, from its metadata saved
+    by scan-image next to Trivy's report, or None"""
+    metadata = trivy_file.with_name(trivy_file.name.removesuffix(".trivy.json") + ".trivy-db.json")
+    try:
+        return json.loads(metadata.read_text())["UpdatedAt"][:10]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    grype_file, trivy_file = map(Path, sys.argv[1:])
+    grype = json.loads(grype_file.read_text())
+    trivy = json.loads(trivy_file.read_text())
+
+    advisories = merge([*grype_findings(grype), *trivy_findings(trivy)])
+    packages, totals = summarize(advisories)
+    descriptor = grype.get("descriptor", {})
+    json.dump({
+        "image": grype_file.name.removesuffix(".grype.json"),
+        "scanned": descriptor.get("timestamp", "")[:10],
+        "scanners": {
+            "Grype": {
+                "version": descriptor.get("version", ""),
+                "database": (descriptor.get("db", {}).get("status", {}).get("built") or "")[:10] or None,
+            },
+            "Trivy": {
+                "version": trivy.get("Trivy", {}).get("Version", ""),
+                "database": trivy_database(trivy_file),
+            },
+        },
+        "totals": totals,
+        "packages": packages,
+        "advisories": advisories,
+    }, sys.stdout, indent=1)
+    print()
+
+
+if __name__ == "__main__":
+    main()

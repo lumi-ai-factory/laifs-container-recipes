@@ -198,11 +198,14 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
   export PYTORCH_ROCM_ARCH="${GPU_ARCH}"; \
   #
   # Silence the most frequent harmless warnings: ignored hipError_t return
-  # values and loops the compiler can't unroll in apex's HIP code (hipcc), and
-  # the C++20 bit-field initializers in PyTorch 2.13 headers and deprecated
-  # PyTorch APIs used by apex.
-  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-pass-failed"; \
-  export CFLAGS="-Wno-c++20-extensions -Wno-deprecated-declarations"; \
+  # values, loops the compiler can't unroll and the missing parentheses in
+  # "flag_vec4 = element_count & 3 == 0", a variable that is never used, in
+  # apex's HIP code (hipcc), the C++20 bit-field initializers in PyTorch 2.13
+  # headers (CFLAGS), and deprecated PyTorch APIs used by apex (both).
+  # CFLAGS replaces Python's default flags, so it repeats -DNDEBUG from them,
+  # which leaves out the assert() checks of the C++ code.
+  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-pass-failed -Wno-parentheses -Wno-deprecated-declarations"; \
+  export CFLAGS="-DNDEBUG -Wno-c++20-extensions -Wno-deprecated-declarations"; \
   #
   # Version the wheel as <apex version>+lumi.aif.<GPU arch>.<commit>.
   # BUILD_VERSION replaces the version apex would read from version.txt.
@@ -298,6 +301,14 @@ RUN --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
   export DS_BUILD_FP_QUANTIZER=0; \
   export DS_BUILD_STRING="+lumi.aif.${GPU_ARCH}.dsops"; \
   #
+  # Silence harmless warnings of DeepSpeed's HIP (hipcc) and C++ (g++) code
+  # and the PyTorch and pybind11 headers, e.g. ignored return values, [=]
+  # capturing this, deprecated APIs, unused variables, #pragma unroll in g++.
+  # For g++ in CPPFLAGS, which setuptools adds to Python's default flags,
+  # unlike CFLAGS, which would replace them, e.g. -DNDEBUG.
+  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-deprecated-this-capture -Wno-deprecated-declarations -Wno-pass-failed -Wno-ignored-attributes -Wno-comment"; \
+  export CPPFLAGS="-Wno-unused-result -Wno-deprecated -Wno-deprecated-declarations -Wno-unknown-pragmas -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare -Wno-attributes -Wno-interference-size"; \
+  #
   python -m pip wheel \
     "$src/deepspeed-${DEEPSPEED_VERSION}" \
     --no-deps \
@@ -375,6 +386,18 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
 #
 FROM base
 
+# Don't send usage statistics to third parties: vLLM to stats.vllm.ai,
+# Hugging Face Hub to huggingface.co and MLflow to Databricks. DO_NOT_TRACK
+# is the common opt-out that some other tools follow as well, but MLflow
+# accepts only DO_NOT_TRACK=true, so it has its own. Users can unset these to
+# opt in. Set before the build steps, so that the build doesn't send any
+# either, nor leave an MLflow installation ID in /root/.config/mlflow, which
+# all users running the image as root would share.
+ENV VLLM_NO_USAGE_STATS=1
+ENV HF_HUB_DISABLE_TELEMETRY=1
+ENV MLFLOW_DISABLE_TELEMETRY=true
+ENV DO_NOT_TRACK=1
+
 ARG VLLM_VERSION
 
 # Install the built wheels first, in the same order as they used to be
@@ -446,6 +469,16 @@ RUN set -eu; \
   #
   pip install $pins ${BUILD_PIP_PACKAGES} ${FULL_PIP_PACKAGES}; \
   #
+  # Remove the CUDA libraries of bitsandbytes (libbitsandbytes_cuda*.so,
+  # about 115 MB), which its wheel ships for all platforms. On ROCm it loads
+  # the library for PyTorch's ROCm version, e.g. libbitsandbytes_rocm72.so,
+  # and the CUDA ones couldn't load anyway, as the image has no CUDA.
+  bnb_dir="$(python -c 'import importlib.util, os; s = importlib.util.find_spec("bitsandbytes"); print(os.path.dirname(s.origin) if s else "")')"; \
+  if [ -n "$bnb_dir" ]; then \
+    rm -f "$bnb_dir"/libbitsandbytes_cuda*.so; \
+    python -c "import bitsandbytes.cextension as c; assert c.BNB_BACKEND == 'ROCm', c.BNB_BACKEND"; \
+  fi; \
+  #
   # Check that our PyTorch is still the one installed.
   python -c "import torch; assert torch.version.hip and 'lumi.aif' in torch.__version__, torch.__version__"; \
   #
@@ -489,12 +522,5 @@ if [ "${MAP_HIP_TO_ROCR_VISIBLE_DEVICES}" = 1 ] && [ -n "${ROCR_VISIBLE_DEVICES}
     export HIP_VISIBLE_DEVICES=`seq -s , 0 $(echo "${ROCR_VISIBLE_DEVICES%%,}" | awk -F, '\''{print NF-1}'\'')`\n\
 fi\n\
 exec "$@"\n' > /opt/oci-entrypoint.sh && chmod +x /opt/oci-entrypoint.sh
-
-# Don't send usage statistics to third parties: vLLM to stats.vllm.ai and
-# Hugging Face Hub to huggingface.co. DO_NOT_TRACK is the common opt-out
-# that some other tools follow as well. Users can unset these to opt in.
-ENV VLLM_NO_USAGE_STATS=1
-ENV HF_HUB_DISABLE_TELEMETRY=1
-ENV DO_NOT_TRACK=1
 
 ENTRYPOINT ["/opt/oci-entrypoint.sh"]

@@ -1,23 +1,20 @@
 {#- Release script of a lumi-multitorch build, included into the recipe
     template. Uses these names defined in the recipe template: release_id,
-    build_tag, image_variants, release_registry, software_digest and
-    image_digest_name(). -#}
+    build_tag, image_variants, release_registry_host, release_registry,
+    release_base_dir, recipe_base_name, software_digest, image_build_name()
+    and image_registry_name(). -#}
 #!/bin/bash
 #
-# This script is used for executing release tasks and should run after
-# the post-build and test scripts. Working directory needs to be the build dir.
-#
-# The script performs these actions:
-# - Uploads OCI images to Docker Hub
-# - Uploads SIF images and release artifacts to LUMI
-# - Creates a GitHub release
-# - Copies the release artifacts to releases/ and commits them there
+# Publishes the release, run in the build directory as the admin account
+# after the post-build, test and push scripts. See "Releasing" in
+# recipes/{{recipe_base_name}}/README.md.
 
 set -eu
 
-# Read the site specific settings before uploading anything, see
-# .env.example in the repository root
-env_file="${LAIFS_ENV_FILE:-../../.env}"
+repo_root="$(realpath ../..)"
+
+# Site specific settings, see .env.example
+env_file="${LAIFS_ENV_FILE:-$repo_root/.env}"
 if [ ! -f "$env_file" ]; then
     echo "Error: $env_file not found, create it from .env.example" >&2
     exit 1
@@ -25,35 +22,107 @@ fi
 source "$env_file"
 : "${SSH_USER:?is not set in $env_file}" "${SSH_HOST:?is not set in $env_file}"
 
-# Upload OCI images to Docker Hub
-{%- for type in image_variants %}
-podman push {{image_digest_name(type)}}:{{build_tag}} docker://docker.io/{{release_registry}}:{{type}}-{{software_digest}}-{{build_tag}}
-podman push {{image_digest_name(type)}}:{{build_tag}} docker://docker.io/{{release_registry}}:{{type}}-{{software_digest}}
-podman push {{image_digest_name(type)}}:{{build_tag}} docker://docker.io/{{release_registry}}:{{type}}
-{% endfor %}
+# Check the work of the post-build script and the notes on the scan
+if grep -q '<PREVIOUS-RELEASE-ID>' {{release_id}}-release.md; then
+    echo "Error: previous release not filled in {{release_id}}-release.md, run git fetch --tags and {{release_id}}-post.sh" >&2
+    exit 1
+fi
+if grep -qx '<PACKAGE-CHANGES>' {{release_id}}-release.md; then
+    echo "Error: package changes not filled in {{release_id}}-release.md, run git -C $repo_root/releases pull and {{release_id}}-post.sh" >&2
+    echo "For the first release of the recipe, remove the <PACKAGE-CHANGES> line." >&2
+    exit 1
+fi
+if [ ! -f {{release_id}}-scan.md ]; then
+    echo "Error: vulnerability scan {{release_id}}-scan.md not found, run {{release_id}}-post.sh" >&2
+    exit 1
+fi
+if grep -qx '<SCAN-NOTES>' {{release_id}}-scan.md; then
+    echo "Error: write the notes on the vulnerability scan in {{release_id}}-scan.md in place of the <SCAN-NOTES> line" >&2
+    exit 1
+fi
+
+# Warn about a scan more than 3 days old, and ask in a terminal. The date is
+# from "scanned on <date>" of templates/{{recipe_base_name}}-scan-results.j2.
+scanned=$(grep -oE 'scanned on [0-9]{4}-[0-9]{2}-[0-9]{2}' {{release_id}}-scan.md | head -n 1 | cut -d' ' -f3)
+if [ -n "$scanned" ]; then
+    age=$(( ($(date +%s) - $(date -d "$scanned" +%s)) / 86400 ))
+    if [ "$age" -gt 3 ]; then
+        echo "Warning: the vulnerability scan {{release_id}}-scan.md is from $scanned, $age days ago." >&2
+        echo "To scan again, delete {{release_id}}-scan.md and run {{release_id}}-post.sh." >&2
+        if [ -t 0 ]; then
+            read -r -p "Publish the old scan anyway? [y/N] " answer
+            [[ $answer == [yY]* ]] || exit 1
+        fi
+    fi
+fi
+
+# Check that every image is on Docker Hub by its exact build tag, with the
+# digest that the push script wrote to <image>.digest
+problems=""
+for type in {{image_variants | join(" ")}}; do
+    tag="$type-{{software_digest}}-{{build_tag}}"
+    pushed=$(cat "{{recipe_base_name}}-$tag.digest" 2> /dev/null) || pushed="unknown (no .digest file)"
+    on_hub=$(curl -fsS "https://hub.docker.com/v2/repositories/{{release_registry}}/tags/$tag" 2> /dev/null | jq -er .digest) || on_hub="none"
+    [ "$pushed" = "$on_hub" ] || problems+="  $tag: pushed $pushed, on Docker Hub $on_hub"$'\n'
+done
+if [ -n "$problems" ]; then
+    echo "Error: images not on Docker Hub ({{release_registry}}) as pushed:" >&2
+    printf '%s' "$problems" >&2
+    echo "Push the images with {{release_id}}-push.sh, as the account that built them; it also writes the .digest files." >&2
+    exit 1
+fi
+
+# The release tag on the build's commit, from the build log, created unless
+# it exists, and pushed. The next release's post-build script finds this
+# release by it.
+commit=$(sed -n 's/^ *git commit: //p' {{release_id}}.log | head -n 1)
+modified=$(sed -n 's/^ *modified files: *//p' {{release_id}}.log | head -n 1)
+[ -z "$modified" ] || echo "Warning: built with uncommitted changes, which the tag doesn't have: $modified" >&2
+(
+    cd "$repo_root"
+    git fetch --quiet --tags origin
+    commit=$(git rev-parse --verify --quiet "${commit:-none}^{commit}") \
+        || { echo "Error: the build's commit isn't in {{release_id}}.log or this repository" >&2; exit 1; }
+    if ! git rev-parse --verify --quiet refs/tags/{{release_id}} > /dev/null; then
+        # Pushing the tag would also push a commit that isn't on GitHub
+        [ -n "$(git branch -r --contains "$commit")" ] \
+            || { echo "Error: commit $commit isn't on GitHub, push it first" >&2; exit 1; }
+        git tag -a {{release_id}} -m "Release {{release_id}}" "$commit"
+    fi
+    [ "$(git rev-parse "{{release_id}}^{commit}")" = "$commit" ] \
+        || { echo "Error: tag {{release_id}} isn't on the build's commit $commit" >&2; exit 1; }
+    git push --quiet origin refs/tags/{{release_id}}
+)
+
+# The full image's digest on Docker Hub and the SIF image's SHA-256 in its
+# CycloneDX SBOM, which then identifies the exact image. Before the
+# checksums, since it changes the file.
+"$repo_root/scripts/sbom-to-cyclonedx" \
+    -i "{{release_registry_host}}/{{image_registry_name("full")}}@$(cat {{image_build_name("full")}}.digest)" \
+    -s {{image_build_name("full")}}.sif \
+    {{image_build_name("full")}}.cdx.json
+
+# Checksums of the published files, without the checksum file itself and
+# the unpublished OCI archives (.tar) and scripts (.sh)
+sha256sum $(ls {{recipe_base_name}}* | grep -v -E '\.(sha256|tar|sh)$') > {{release_id}}.sha256
 
 # Upload SIF images and release artifacts to LUMI
-rsync -avz --exclude='*.tar' --exclude '*.sh' ../{{release_id}} "${SSH_USER}@${SSH_HOST}:/appl/local/laifs/containers/"
-ssh -l $SSH_USER $SSH_HOST chgrp -R appl_laifs /appl/local/laifs/containers/{{release_id}}
-ssh -l $SSH_USER $SSH_HOST chmod 664 /appl/local/laifs/containers/{{release_id}}/lumi-multitorch-*
-ssh -l $SSH_USER $SSH_HOST chmod o+x /appl/local/laifs/containers/{{release_id}}/lumi-multitorch-*.sif
-ssh -l $SSH_USER $SSH_HOST chmod 2775 /appl/local/laifs/containers/{{release_id}}
+rsync -avh --partial --info=progress2 --exclude='*.tar' --exclude '*.sh' \
+    --chown=:appl_laifs \
+    --chmod=D2775,Fug=rw,Fo+r,Fo-w \
+    ../{{release_id}} "${SSH_USER}@${SSH_HOST}:{{release_base_dir}}/"
 
-# Create GitHub release
-#
-# Run the remaining commands in the root of the `laifs-container-recipes` repo,
-# so that the GitHub CLI targets this repository.
-cd ../..
-#
+# GitHub release, from the repository root so that gh targets this
+# repository
+cd "$repo_root"
 tar -C builds/ --exclude='*.tar' --exclude '*.tgz' --exclude='*.sif' -czf builds/{{release_id}}-release.tgz {{release_id}}
 gh label create --repo https://github.com/lumi-ai-factory/laifs-container-recipes {{release_id}}
 gh release create {{release_id}} --verify-tag --notes-file builds/{{release_id}}/{{release_id}}-release.md --title {{release_id}} builds/{{release_id}}-release.tgz
 
-# Copy the text artifacts of the release to releases/, the clone of
-# `laifs-container-recipes-release-artifacts`, and commit them there. The
-# excluded files match the .gitignore of that repository.
+# Commit the text artifacts to releases/, the clone of
+# laifs-container-recipes-release-artifacts, excluding what its .gitignore does
 if [ -d releases/.git ]; then
-    rsync -a --exclude='*.def' --exclude='*.sh' --exclude='*.sha256' --exclude='*.sif' --exclude='*.tar' --exclude='*.tgz' builds/{{release_id}} releases/
+    rsync -a --exclude='*.sh' --exclude='*.sif' --exclude='*.tar' --exclude='*.tgz' builds/{{release_id}} releases/
     git -C releases add {{release_id}}
     git -C releases commit -m "Add release {{release_id}}"
     echo "Release artifacts committed in releases/, push them with: git -C releases push"

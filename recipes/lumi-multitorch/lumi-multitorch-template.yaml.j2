@@ -15,13 +15,15 @@
 {%- set recipe_base_name = 'lumi-multitorch' -%}
 {%- set recipe_full_name = recipe_base_name ~ '-' ~ software_digest -%}
 {%- set release_id = recipe_base_name ~ '-' ~ software_digest ~ '-' ~ build_tag -%}
-{#- build-wrapper replaces this placeholder with the latest release tag of the recipe -#}
+{#- The post-build script (post.sh) replaces this placeholder in the release
+    notes with the previous release tag of the recipe, and the
+    <PACKAGE-CHANGES> line with the package changes since that release -#}
 {%- set previous_release_id = '<PREVIOUS-RELEASE-ID>' -%}
-{%- set release_registry = "lumiaifactory/" ~ recipe_base_name -%}
+{#- release_registry_host and release_registry_namespace come from the vars file -#}
+{%- set release_registry = release_registry_namespace ~ "/" ~ recipe_base_name -%}
 
-{%- set release_directory = "/appl/local/laifs/containers/" ~ release_id -%}
-{%- set release_digest_symlink = "/appl/local/laifs/containers/" ~ recipe_base_name ~ '-' ~ software_digest -%}
-{%- set release_latest_symlink = "/appl/local/laifs/containers/" ~ recipe_base_name -%}
+{#- release_base_dir comes from the vars file -#}
+{%- set release_directory = release_base_dir ~ "/" ~ release_id -%}
 
 {#- Convert image name from for example "mpich" to "lumi-multitorch-mpich-u01r23f45m67t89" -#}
 {%- macro image_digest_name(short_name) -%}
@@ -51,12 +53,6 @@
 {#- Convert ROCM version to a format suitable for the pip wheel URLs -#}
 {%- set rocm_wheel_version = 'rocm' ~ (comps.rocm.version.split('.')[:2] | join('.')) -%}
 
-{#- Set pip wheel URLs -#}
-{%- set torchvision_url = comps.torchvision.pip_url -%}
-{%- set torchaudio_url = comps.torchaudio.pip_url -%}
-{%- set torchcodec_url = comps.torchcodec.pip_url -%}
-{%- set pytorch_triton_url = comps.triton.pip_url -%}
-
 {#- List of image variants for convenience with generating the documentation -#}
 {% set image_variants = ["plus", "full", "torch", "mpich", "libfabric", "rocm"] %}
 
@@ -64,110 +60,18 @@ name: "{{ recipe_full_name }}"
 tag: "{{ build_tag }}"
 release: "{{ release_id }}"
 desc: |
-  This collection of container images is developed by the LUMI AI Factory and is
-  specifically designed for use on the LUMI supercomputer. The images are built
-  using recipes available in the LUMI AI Factory GitHub repository. Each image of
-  the release builds on the previous one by adding new features, finally resulting
-  in a fully featured, GPU-enabled and MPI-capable PyTorch-based multipurpose
-  ML/AI container image.
+  GPU-enabled and MPI-capable PyTorch container images for the LUMI
+  supercomputer, developed by the LUMI AI Factory. The images are built from
+  public recipes, and all build artifacts are public: the recipe, the
+  Containerfiles, the build logs and the images themselves. They are available
+  as SIF images on LUMI and as OCI images on
+  [Docker Hub](https://hub.docker.com/r/{{release_registry}}).
 
-  All build artifacts are publicly available. This includes the full recipe,
-  Containerfiles, build logs, and the resulting final container images. This
-  transparent approach enables full customization for special use cases, reuse
-  on other similar systems, as well as adapting the images to run on cloud
-  environments.
+  ### Using the images
 
-  All images are published to Docker Hub, and ready-to-run Singularity Image Format
-  (SIF) versions of the images are available directly on LUMI. The generated
-  Containerfiles and other artifacts are released as public GitHub releases.
+  On LUMI, the SIF images of this release are in `{{release_directory}}`.
 
-  The release identifier `{{release_id}}` encodes
-  the following information:
-    - lumi: The primary target system for the images (LUMI)
-    - multitorch: Image type (a multipurpose PyTorch image)
-    - {{software_digest}}: Major software versions digest, consisting of:
-      - {{ubuntu_id}}: Digest from Ubuntu {{images.rocm.ubuntu_release}} LTS
-      - {{rocm_id}}: Digest from ROCm {{comps.rocm.version}}
-      - {{libfabric_id}}: Digest from libfabric {{comps.libfabric.version}}
-      - {{mpich_id}}: Digest from MPICH {{comps.mpich.version}}
-      - {{torch_id}}: Digest from PyTorch {{comps.torch.version}}
-    - {{build_tag}}: Timestamp-based build tag
-
-  This release includes six images, each building on the previous one by adding
-  new major functionality in the following order:
-    - `{{image_digest_name("rocm")}}`: Starts from Ubuntu base image and adds ROCm {{comps.rocm.version}}
-    - `{{image_digest_name("libfabric")}}`: Adds libfabric {{comps.libfabric.version}} to the ROCm image
-    - `{{image_digest_name("mpich")}}`: Adds MPICH {{comps.mpich.version}} with GPU support to the libfabric image
-    - `{{image_digest_name("torch")}}`: Adds PyTorch {{comps.torch.version}} to the MPICH image
-    - `{{image_digest_name("full")}}`: Adds selection of AI and ML libraries to the PyTorch image
-    - `{{image_digest_name("plus")}}`: Adds experimental software to the Full image
-
-  The final image, `{{image_build_name("full")}}`,
-  includes these key software components:
-    - Ubuntu {{images.rocm.ubuntu_release}} LTS (from https://hub.docker.com/layers/library/ubuntu/{{images.rocm.ubuntu_tag}})
-    {{ component_list("rocm") | indent(4) }}
-    {{ component_list("libfabric") | indent(4) }}
-    {{ component_list("mpich") | indent(4) }}
-    - PyTorch {{comps.torch.version}} (from {{comps.torch.repo}} tag v{{comps.torch.version}})
-    - TorchVision (from {{torchvision_url}})
-    - TorchAudio (from {{torchaudio_url}})
-    - PyTorch Triton (from {{pytorch_triton_url}})
-    {{ component_list("multi") | indent(4) }}
-
-  These additional packages from PyPI are also included in the final image:
-    {%- for pkg in comps.full.pip_packages %}
-    - {{ pkg }}
-    {%- endfor %}
-
-  The experimental image {{image_build_name("plus")}}
-  builds on the full image by introducing experimental software additions and
-  potentially breaking changes. It is not intended for production use, but rather
-  as a testing ground for evaluating potential future additions and for hosting
-  software with breaking dependencies or other limitations. See the image
-  description below.
-
-  Documentation for each image is provided separately in the `<image name>.md`
-  Markdown text files, as well as in the next sections of this file. A Software
-  Bill of Materials (SBOM) with full software version numbers is available for
-  each image in files named `<image name>.json`. These files list all Ubuntu and
-  Python packages used in the images. Containerfiles and build logs for each image
-  are available in files named <image name>.Containerfile` and `<image name>.log`.
-
-  All software in the images is installed as either Python or Ubuntu packages.
-  Some packages are installed directly from Ubuntu repositories, some from PyPI,
-  and others such as PyTorch and ROCm, are installed from external upstream
-  package repositories (PyTorch project's repository, AMD's ROCm repository).
-  Lastly, the remaining packages are built locally during the container build
-  process and then installed as either Ubuntu or Python packages, resulting in
-  all included software being managed by either Ubuntu or Python package managers.
-
-  The GitHub release for this build consists of:
-    - A `.yaml` recipe file which defines the build steps, software versions, and
-      includes all required Containerfiles and documentation snippets to reproduce
-      the build of this release.
-    - Containerfiles (`.Containerfile`)
-      for convenience (this data is embedded in the `.yaml` recipe as well).
-    - This release README file and separate per-image documentation (`.md`).
-    - Build logs (`.log`) and SBOM files (`.json`) for all images for
-      transparency.
-
-  The images are available for direct use on LUMI:
-    - Path to this exact release on LUMI is:
-      `{{release_directory}}`
-    - Latest build with the same software digest as this release is symlinked at:
-      `{{release_digest_symlink}}`
-    - Latest version (over all digests) is symlinked at:
-      `{{release_latest_symlink}}`
-    - Example listing of release directory content on LUMI:
-      - `{{recipe_base_name}}-{{software_digest}}-{{build_tag}}.md`: The main readme file
-      - `{{recipe_base_name}}-{{software_digest}}-{{build_tag}}.yaml`: The recipe file
-      {%- for type in image_variants %}
-      - `{{ image_build_name(type) }}.sif`: SIF image for the {{ type }} image
-      - `{{ image_build_name(type) }}.md`: Readme file for the {{ type }} image
-      - `{{ image_build_name(type) }}.json`: Software Bill of materials for the {{ type }} image
-      {%- endfor %}
-
-  Illustrative example use on LUMI:
+  Example:
     ```
     uan:~> srun --gpus-per-task=2 <other srun args> singularity \
       run <singularity args> <path to sif image> \
@@ -176,23 +80,99 @@ desc: |
     num gpus: 2
     ```
 
-  On Docker Hub the images are available with the following tag/naming scheme:
-    - The exact images from this recipe build:
-      {%- for type in image_variants %}
-      - Image {{ type }}: `{{image_registry_name( type )}}`
-      {%- endfor %}
-    - Latest build with specific significant software versions (using software digest):
-      {%- for type in image_variants %}
-      - Image {{ type }}: `{{image_registry_digest(type)}}`
-      {%- endfor %}
-    - Floating tags for latest version (over any significant software versions / digests):
-      {%- for type in image_variants %}
-      - `{{image_registry_latest(type)}}`: latest complete {{ type }} image across all variants
-      {%- endfor %}
-    - Example Docker Hub pull commands:
-      - `docker pull {{image_registry_name("full")}}`
-      - `docker pull {{image_registry_digest("torch")}}`
-      - `docker pull {{image_registry_latest("rocm")}}`
+  On Docker Hub, the images are in the repository
+  `{{release_registry_host}}/{{release_registry}}`, with these tags:
+
+  | Image | This build | Latest build of this digest | Latest build |
+  |---|---|---|---|
+  {%- for type in image_variants | reverse %}
+  {%- set tag = type ~ '-' ~ software_digest ~ '-' ~ build_tag %}
+  | {{ type }} | [`{{ tag }}`](https://hub.docker.com/r/{{release_registry}}/tags?name={{ tag }}) | `{{ type }}-{{software_digest}}` | `{{ type }}` |
+  {%- endfor %}
+
+  For example: `docker pull {{image_registry_name("full")}}`
+
+  ### Images
+
+  The release has six images, each built on the previous one. Their full
+  names are `{{recipe_base_name}}-<image>-{{software_digest}}-{{build_tag}}`.
+
+  | Image | Builds on | Adds |
+  |---|---|---|
+  | rocm | Ubuntu {{images.rocm.ubuntu_release}} LTS | ROCm {{comps.rocm.version}} |
+  | libfabric | rocm | libfabric {{comps.libfabric.version}} |
+  | mpich | libfabric | MPICH {{comps.mpich.version}} with GPU support |
+  | torch | mpich | PyTorch {{comps.torch.version}} |
+  | full | torch | A selection of AI and ML libraries, see [Key software](#key-software) |
+  | plus | full | Experimental software, not for production use: candidates for future releases and software with breaking dependencies |
+
+  ### Key software
+
+  The full image includes these key software components:
+    - Ubuntu {{images.rocm.ubuntu_release}} LTS (from https://hub.docker.com/layers/library/ubuntu/{{images.rocm.ubuntu_tag}})
+    {{ component_list("rocm") | indent(4) }}
+    {{ component_list("libfabric") | indent(4) }}
+    {{ component_list("mpich") | indent(4) }}
+    {{ component_list("torch") | indent(4) }}
+    {{ component_list("full") | indent(4) }}
+
+  And these packages from PyPI:
+    {%- for pkg in comps.full.pip_packages %}
+    - {{ pkg }}
+    {%- endfor %}
+
+  The SBOM of each image (`<image>.json`, see below) has the full list of Ubuntu and
+  Python packages with their versions.
+
+  ### Release identifier
+
+  The release identifier `{{release_id}}` consists of:
+
+  | Part | Meaning |
+  |---|---|
+  | `lumi` | Target system: LUMI |
+  | `multitorch` | Image type: multipurpose PyTorch images |
+  | `{{software_digest}}` | Software digest of the major software versions, made of the next five parts |
+  | `{{ubuntu_id}}` | Ubuntu {{images.rocm.ubuntu_release}} LTS |
+  | `{{rocm_id}}` | ROCm {{comps.rocm.version}} |
+  | `{{libfabric_id}}` | libfabric {{comps.libfabric.version}} |
+  | `{{mpich_id}}` | MPICH {{comps.mpich.version}} |
+  | `{{torch_id}}` | PyTorch {{comps.torch.version}} |
+  | `{{build_tag}}` | Build time stamp |
+
+  ### Files in this release
+
+  The GitHub release and the release directory on LUMI have these files,
+  where `<image>` is the full name of an image:
+
+  | File | Content |
+  |---|---|
+  | `{{release_id}}.md` | This README |
+  | `{{release_id}}-release.md` | Release notes, with the package changes of the full image since the previous release |
+  | `{{release_id}}.yaml` | Recipe: the build steps, software versions, Containerfiles and documentation, everything needed to rebuild the release |
+  | `{{release_id}}.log` | Log of the whole build, with the commit the images were built from |
+  | `{{release_id}}-tests.md` | Test results of the full image |
+  | `{{release_id}}-scan.md` | Known critical and high vulnerabilities of the full image (experimental) |
+  | `{{release_id}}.sha256` | SHA256 checksums of the files |
+  | `<image>.md` | README of the image, also in the next sections of this file |
+  | `<image>.json` | SBOM: all Ubuntu and Python packages of the image, with their versions |
+  | `<image>.cdx.json` | SBOM in CycloneDX format, for vulnerability scanners, of the full image only (experimental) |
+  | `<image>.Containerfile` | Containerfile of the image, also in the recipe |
+  | `<image>.log` | Build log of the image |
+  | `<image>.sif` | SIF image, on LUMI only |
+
+  ### How the images are built
+
+  All software in the images is installed as Ubuntu or Python packages, so
+  that the Ubuntu and Python package managers know about all of it. Packages
+  come from the Ubuntu repositories, from PyPI, from upstream repositories
+  (such as AMD's ROCm repository and the PyTorch project's repository), or
+  are built during the image build and installed as packages.
+
+  The images support only the GPU architecture of LUMI's GPUs,
+  {{comps.rocm.gpu_arch}} (AMD Instinct MI250X). To keep them smaller, some
+  files that only work on other GPUs are left out of the installed packages.
+  The Containerfiles show which files.
 
 steps:
   - name: {{image_digest_name("rocm")}}
@@ -234,7 +214,7 @@ steps:
       custom MPI stacks.
 
       **Details**<br>
-      Base image: {{image_digest_name("rocm")}}<br>
+      Base image: {{image_build_name("rocm")}}<br>
       Components:
         {{ component_list("libfabric") | indent(8) }}
     template: {{ images.libfabric.template }}
@@ -254,7 +234,7 @@ steps:
       functionality validation.
 
       **Details**<br>
-      Base image: {{image_digest_name("libfabric")}}<br>
+      Base image: {{image_build_name("libfabric")}}<br>
       MPI implementation: MPICH {{comps.mpich.version}}<br>
       Components:
         {{ component_list("mpich") | indent(8) }}
@@ -272,14 +252,10 @@ steps:
       ROCm, along with few related packages from PyTorch's upstream repositories.
 
       **Details**<br>
-      Base image: {{image_digest_name("mpich")}}<br>
+      Base image: {{image_build_name("mpich")}}<br>
       PyTorch version: {{comps.torch.version}}+{{rocm_wheel_version}}<br>
       PyTorch packages and sources:
-        - PyTorch: "{{comps.torch.repo}} @ tag v{{comps.torch.version}}"
-        - TorchVision: {{comps.torchvision.version}}+{{rocm_wheel_version}} from {{torchvision_url}}
-        - TorchAudio: {{comps.torchaudio.version}} from {{torchaudio_url}}
-        - TorchCodec: {{comps.torchcodec.version}} from {{torchcodec_url}}
-        - PyTorch Triton: {{comps.triton.version}} from {{pytorch_triton_url}}
+        {{ component_list("torch") | indent(8) }}
     template: {{ images.torch.template }}
     env:
       - TORCH_ROCM_VERSION={{rocm_wheel_version}}
@@ -297,19 +273,19 @@ steps:
       systems with MI250x GPUs and Slingshot interconnect.
 
       **Details**<br>
-      Base image: {{image_digest_name("torch")}}<br>
+      Base image: {{image_build_name("torch")}}<br>
       GPU architectures: {{comps.full.gpu_arch}}<br>
       Components:
-        {{ component_list("multi") | indent(8) }}
+        {{ component_list("full") | indent(8) }}
 
       Additional Python packages from PyPI:
         {%- for pkg in comps.full.pip_packages %}
         - {{pkg}}
         {%- endfor %}
 
-    template: {{ images.multi.template }}
+    template: {{ images.full.template }}
     env:
-      {{- component_env("multi") }}
+      {{- component_env("full") }}
     export:
       def:
 
@@ -326,7 +302,7 @@ steps:
       libraries of the full image may be also downgraded in this image.
 
       **Details**<br>
-      Base image: {{image_digest_name("full")}}<br>
+      Base image: {{image_build_name("full")}}<br>
       GPU architectures: {{comps["transformer-engine"].gpu_arch}}<br>
       Components:
         {{ component_list("plus") | indent(8) }}
@@ -348,10 +324,21 @@ files:
       - [GitHub release](https://github.com/lumi-ai-factory/laifs-container-recipes/releases/tag/{{release_id}})
       - [Recipe changes](https://github.com/lumi-ai-factory/laifs-container-recipes/compare/{{previous_release_id}}...{{release_id}})
       - [Known issues](https://github.com/lumi-ai-factory/laifs-container-recipes/issues?q=label%3A{{release_id}})
+      - [Test results](https://github.com/lumi-ai-factory/laifs-container-recipes-release-artifacts/blob/main/{{release_id}}/{{release_id}}-tests.md)
+      - [Vulnerability scan](https://github.com/lumi-ai-factory/laifs-container-recipes-release-artifacts/blob/main/{{release_id}}/{{release_id}}-scan.md) (experimental)
 
       ## Major updates
 
+      ### PyTorch {{ comps.torch.version }}
+
+      - [PyTorch {{ comps.torch.version }}](https://pytorch.org/blog/pytorch-{{ comps.torch.version.split('.')[:2] | join('-') }}-release-blog/)
+      - [vLLM {{ comps.vllm.version }}](https://github.com/vllm-project/vllm/releases/tag/{{ comps.vllm.version }})
+
       ## Other changes
+
+      - Ubuntu base image is **[ubuntu:{{ images.rocm.ubuntu_tag }}](https://hub.docker.com/layers/library/ubuntu/{{ images.rocm.ubuntu_tag }}/)**
+
+      <PACKAGE-CHANGES>
 
   - name: "{{release_id}}-post.sh"
     desc: "Script for performing post-build actions"
@@ -362,6 +349,11 @@ files:
     desc: "Script for running the image tests"
     content: |
       {% filter indent(6) %}{% include "recipes/lumi-multitorch/files/test.sh.j2" %}{% endfilter %}
+
+  - name: "{{release_id}}-push.sh"
+    desc: "Script for pushing the images to the registry, run by the account that built them"
+    content: |
+      {% filter indent(6) %}{% include "recipes/lumi-multitorch/files/push.sh.j2" %}{% endfilter %}
 
   - name: "{{release_id}}-release.sh"
     desc: "Script for performing image release actions"

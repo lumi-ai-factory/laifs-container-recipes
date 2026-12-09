@@ -2,10 +2,13 @@ ARG BASE_IMAGE
 ARG BASE_IMAGE_TAG
 
 FROM $BASE_IMAGE:$BASE_IMAGE_TAG as base
-#
+
+ARG LIBFABRIC_EXTRA_APT_PACKAGES
+
 RUN set -ue; \
     #
-    # Install the Ubuntu packages and dependencies
+    # Install the build tools and libraries for libcxi and libfabric, which
+    # also bring their runtime libraries, and the user tools from the recipe
     #
     apt-get update && apt-get install -y \
         autoconf \
@@ -19,7 +22,7 @@ RUN set -ue; \
         libuv1-dev \
         libyaml-dev \
         pkg-config \
-        strace
+        ${LIBFABRIC_EXTRA_APT_PACKAGES}
 
 FROM base AS builder
 

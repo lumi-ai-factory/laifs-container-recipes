@@ -12,7 +12,17 @@ ARG SRC_DIR="/opt/src"
 ENV NVTE_FRAMEWORK=pytorch
 
 RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
+    --mount=type=cache,id=plus-ccache,target=/root/.cache/ccache \
   set -ue; \
+  #
+  # Cache compiler output in the plus-ccache cache mount, which persists
+  # between builds: CMake runs the compilers of TE's native library through
+  # ccache (*_COMPILER_LAUNCHER), and /usr/lib/ccache first in PATH runs g++
+  # of its PyTorch extension through it. The sources are in a fixed directory,
+  # so that ccache can match them between builds.
+  export CCACHE_DIR=/root/.cache/ccache CCACHE_MAXSIZE=5G; \
+  export CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_HIP_COMPILER_LAUNCHER=ccache; \
+  export PATH="/usr/lib/ccache:$PATH"; \
   #
   export AOTRITON_TARGET_ARCH=${TRANSFORMER_ENGINE_GPU_ARCH}; \
   #
@@ -40,10 +50,12 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
   # Silence the most frequent harmless warnings: from clang++ in TE's CMake
   # build of its native library (HIPFLAGS, CXXFLAGS), from g++ in its PyTorch
   # extension (CFLAGS), and setuptools' notes about directories of C++/HIP
-  # sources that aren't Python packages (PYTHONWARNINGS).
+  # sources that aren't Python packages (PYTHONWARNINGS). CFLAGS replaces
+  # Python's default flags, so it repeats -DNDEBUG from them, which leaves
+  # out the assert() checks of the C++ code.
   export HIPFLAGS="-Wno-pass-failed -Wno-unused-value -Wno-c++20-extensions"; \
   export CXXFLAGS="-Wno-pass-failed -Wno-unused-value -Wno-c++20-extensions"; \
-  export CFLAGS="-Wno-c++20-extensions -Wno-interference-size -Wno-reorder"; \
+  export CFLAGS="-DNDEBUG -Wno-c++20-extensions -Wno-interference-size -Wno-reorder -Wno-unused-result"; \
   export PYTHONWARNINGS="ignore:Package"; \
   #
   # --no-build-isolation needed for pytorch HIP support detection
@@ -52,7 +64,29 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
   test $(echo $wheel_path | wc -w) = 1; \
   #
   cd .. && pip install $wheel_path; \
-  rm -rf ${SRC_DIR}/transformer_engine
+  rm -rf ${SRC_DIR}/transformer_engine; \
+  ccache -s; \
+  #
+  # TE is built without its fused attention backends (NVTE_FUSED_ATTN=0), so
+  # its attention uses the flash-attn package of the full image, but only if
+  # the flash-attn version is in the range this TE version supports.
+  # Otherwise TE silently falls back to its slow unfused attention.
+  python -c "import transformer_engine.pytorch; \
+from transformer_engine.pytorch.attention.dot_product_attention.utils import FlashAttentionUtils as F; \
+assert F.is_installed and F.version_required <= F.version < F.max_version, \
+  f'flash-attn {F.version} not supported by TE (needs >= {F.version_required}, < {F.max_version})'; \
+print(f'TE uses flash-attn {F.version}')"
+
+ARG RAY_PIP_PACKAGES
+
+# Install Ray, keeping the versions of the packages of the full image: only
+# the packages Ray needs that aren't there yet are added
+RUN set -eu; \
+  pip list --format=freeze > /tmp/constraints.txt; \
+  PIP_CONSTRAINT=/tmp/constraints.txt pip install ${RAY_PIP_PACKAGES}; \
+  rm /tmp/constraints.txt; \
+  python -c "import ray; print('ray', ray.__version__)"; \
+  pip check || true
 
 RUN set -e; \
   #

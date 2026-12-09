@@ -31,14 +31,15 @@
 {#- Document a component as "<title> <version> (from <where>)", for example
     "Libfabric 2.1 (from <repo> commit <commit>)". The title, a note that replaces
     the "from ..." part and show_version: false, which leaves out the version,
-    are read from the component in the vars, unless given as arguments -#}
+    are read from the component in the vars, unless given as arguments. The
+    note can refer to fields of the component as {field}, e.g. "from {pip_url}". -#}
 {%- macro component(name, label=none, version=none, note=none) -%}
   {%- set comp = comps[name] -%}
   {%- set label = label or comp.title -%}
   {%- set version = comp.show_version | default(true) if version is none else version -%}
   {%- set note = note or comp.note | default(none) -%}
   {{- label }}{% if version and comp.version is defined %} {{ comp.version }}{% endif %} (
-  {%- if note %}{{ note }}
+  {%- if note %}{{ note.format(**comp) }}
   {%- elif comp.commit is defined %}from {{ comp.repo }} commit {{ comp.commit }}
   {%- elif comp.source is defined %}from {{ comp.source }} release tgz for {{ comp.version }}
   {%- else %}from {{ comp.repo }}
@@ -47,7 +48,7 @@
 
 {#- List the components of an image that have a title in the vars, one
     "- <component()>" line each, in vars order. Use it with the indent filter,
-    for example {{ component_list("multi") | indent(8) }} -#}
+    for example {{ component_list("full") | indent(8) }} -#}
 {%- macro component_list(image) -%}
   {%- for comp in images[image].components if comp.title is defined -%}
     {%- if not loop.first %}{{ "\n" }}{% endif -%}
