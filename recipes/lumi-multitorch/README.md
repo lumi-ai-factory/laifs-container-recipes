@@ -1,18 +1,20 @@
 # Recipe lumi-multitorch
 
-The LUMI AI Factory container images: six images for the LUMI supercomputer,
-each built on the previous one.
+The LUMI AI Factory container images for the LUMI supercomputer and its AMD
+Instinct MI250X GPUs (`gfx90a`). There are six images, each built on the
+previous one:
 
 | Image | Adds | Containerfile template |
 |---|---|---|
 | `rocm` | ROCm on Ubuntu | [rocm/Ubuntu2404_Rocm7](../../containerfiles/rocm/Ubuntu2404_Rocm7) |
-| `libfabric` | libfabric with Slingshot (CXI) support | [libfabric/Ubuntu_Rocm_Slingshot](../../containerfiles/libfabric/Ubuntu_Rocm_Slingshot) |
-| `mpich` | MPICH with GPU support, the AWS-OFI-NCCL plugin for RCCL, RCCL tests and OSU benchmarks | [mpich/Ubuntu_Rocm_Slingshot](../../containerfiles/mpich/Ubuntu_Rocm_Slingshot) |
-| `torch` | PyTorch, built from source, with Triton, TorchAudio, TorchCodec and TorchVision | [torch/Venv_Torch_From_Src](../../containerfiles/torch/Venv_Torch_From_Src) |
-| `full` | A selection of AI and ML libraries, some built from source for the MI250X GPUs | [full/Rocm_Multipurpose](../../containerfiles/full/Rocm_Multipurpose) |
-| `plus` | Experimental software, not for production use | [plus/Plus](../../containerfiles/plus/Plus) |
+| `libfabric` | libfabric for Slingshot | [libfabric/Ubuntu_Rocm_Slingshot](../../containerfiles/libfabric/Ubuntu_Rocm_Slingshot) |
+| `mpich` | MPICH, RCCL's network plugin and benchmarks | [mpich/Ubuntu_Rocm_Slingshot](../../containerfiles/mpich/Ubuntu_Rocm_Slingshot) |
+| `torch` | PyTorch, built from source, and its companion libraries | [torch/Venv_Torch_From_Src](../../containerfiles/torch/Venv_Torch_From_Src) |
+| `full` | AI and ML libraries | [full/Rocm_Multipurpose](../../containerfiles/full/Rocm_Multipurpose) |
+| `plus` | Experimental software | [plus/Plus](../../containerfiles/plus/Plus) |
 
-The versions are in [lumi-multitorch-vars.yaml](lumi-multitorch-vars.yaml).
+The versions and the GPU architecture (`gpu_arch`) are in
+[lumi-multitorch-vars.yaml](lumi-multitorch-vars.yaml).
 The README of each release lists them in detail.
 
 ## Files
@@ -20,38 +22,49 @@ The README of each release lists them in detail.
 | File | Content |
 |---|---|
 | `lumi-multitorch-template.yaml.j2` | Recipe template |
-| `lumi-multitorch-vars.yaml` | Software versions and build settings, see [Variables](#variables), and where releases are published |
-| `lumi-multitorch-readme.j2` | Template of the release README |
-| `files/post.sh.j2`, `files/test.sh.j2`, `files/push.sh.j2`, `files/release.sh.j2` | Templates of the post-build, test, push and release scripts, included in the recipe, see [Releasing](#releasing) |
-| `templates/lumi-multitorch-package-changes.j2` | Template of the package changes in the release notes, rendered by the post-build script |
-| `templates/lumi-multitorch-scan-results.j2` | Template of the vulnerability scan, `<release>-scan.md`, rendered by the post-build script |
+| `lumi-multitorch-vars.yaml` | Versions and settings, see [Variables](#variables) |
+| `lumi-multitorch-readme.j2` | Release README template |
+| `files/*.sh.j2` | Release script templates, see [Releasing](#releasing) |
+| `templates/*.j2` | Report templates |
 
 ## Variables
 
-In the vars file, the images are under `images:`, by their names. Each has
-a Containerfile template (`template`, a path under
-[containerfiles/](../../containerfiles/), in a directory named after the
-image) and a list of components. Each field of a component becomes a build ARG
-`<NAME>_<FIELD>` of the image, for example `version` of `triton` becomes
-`TRITON_VERSION` in the torch image's template,
+In the vars file, each image under `images:` has a Containerfile template
+(`template`, under [containerfiles/](../../containerfiles/)) and a list of
+components. Each field of a component becomes a build ARG
+`<NAME>_<FIELD>`: for example, `version` of `triton` becomes
+`TRITON_VERSION` in
 [containerfiles/torch/Venv_Torch_From_Src](../../containerfiles/torch/Venv_Torch_From_Src#L51).
-A few fields only document the component in the READMEs and aren't passed
-to the build:
+Values can refer to other fields of the same component as `{field}`, e.g.
+`"amdrocm-core-sdk{version}-{gpu_arch}"`, and lists are joined with spaces.
+
+These fields only describe the component in the READMEs:
 
 | Field | Use |
 |---|---|
-| `title` | Name in the READMEs. Components without one aren't listed. |
-| `note` | Replaces the "from <repo>" part, e.g. `"PyTorch's ROCm build, from {pip_url}"`. It can refer to other fields as `{field}`. |
+| `title` | Name in the READMEs; components without one aren't listed |
+| `note` | Replaces "from <repo>", e.g. `"PyTorch's ROCm build, from {pip_url}"` |
 | `show_version` | `false` leaves out the version |
 
-A component is listed as `<title> <version> (<note>)`, for example
-"Triton 3.7.1 (PyTorch's ROCm build, pip package triton-rocm, from
-https://download.pytorch.org/whl/rocm7.2/)".
+A component is listed as `<title> <version> (<note>)`. For example, the
+torch image's component
 
-Component names are unique across the images: the template finds a
-component by its name alone (`comps.<name>`), and the build ARGs are named
-after it. An image and a component can share a name, for example the `full`
-image and its `full` component, which has the settings of the whole image:
+```yaml
+- name: triton
+  title: "Triton"
+  note: "PyTorch's ROCm build, pip package {package}, from {pip_url}"
+  package: "triton-rocm"
+  version: "3.7.1"
+  pip_url: "https://download.pytorch.org/whl/rocm7.2/"
+```
+
+is listed as "Triton 3.7.1 (PyTorch's ROCm build, pip package triton-rocm,
+from https://download.pytorch.org/whl/rocm7.2/)" and becomes the build ARGs
+`TRITON_PACKAGE`, `TRITON_VERSION` and `TRITON_PIP_URL`.
+
+Component names must be unique across all images, since the template
+(`comps.<name>`) and the build ARGs use the name alone. The `full`
+component has the settings of the full image:
 
 | Field of `full` | Use |
 |---|---|
@@ -61,8 +74,9 @@ image and its `full` component, which has the settings of the whole image:
 
 ## Names
 
-The recipe name ends with a **software digest** of the major software
-versions, for example `lumi-multitorch-u24r72f21m50t213`:
+The recipe name ends with a **software digest** of the main software
+versions, computed from the vars file, for example
+`lumi-multitorch-u24r72f21m50t213`:
 
 | Part | Meaning |
 |---|---|
@@ -72,12 +86,10 @@ versions, for example `lumi-multitorch-u24r72f21m50t213`:
 | `m50` | MPICH 5.0 |
 | `t213` | PyTorch 2.13 |
 
-The template computes it from the versions in the vars file. A release ID
-adds the build tag, for example
-`lumi-multitorch-u24r72f21m50t213-20261130_120000`, and is also the name of
-the build directory, the GitHub release and its git tag, and the release
-directory on LUMI. Image names have the image between the two, for example
-`lumi-multitorch-full-u24r72f21m50t213-20261130_120000`.
+| Name | Example | Used for |
+|---|---|---|
+| Release ID | `lumi-multitorch-u24r72f21m50t213-20261130_120000` | build directory, GitHub release, git tag, release directory on LUMI |
+| Image | `lumi-multitorch-full-u24r72f21m50t213-20261130_120000` | image files in the build directory |
 
 ## Building
 
@@ -85,155 +97,126 @@ directory on LUMI. Image names have the image between the two, for example
 scripts/build-wrapper lumi-multitorch
 ```
 
-An image is rebuilt only if its Containerfile, or that of one of its base
-images, has changed since an earlier build, for example because of a new
-version in the vars file. Otherwise the earlier image is reused and tagged
-with the new build tag. To rebuild all images anyway:
+An image is rebuilt only if its Containerfile or a base image's has
+changed, e.g. after a new version in the vars file. Otherwise the earlier
+image gets the new build tag. To rebuild all images:
 ```bash
 LAIFS_CONTAINER_RECIPES_FORCE_BUILD=true scripts/build-wrapper lumi-multitorch
 ```
 
 ### Official builds
 
-Clean the Podman build cache before a build for an official release. A
-forced rebuild alone isn't enough: Podman still reuses the cached result of
-each Containerfile step that hasn't changed, such as `apt-get update` and
-`apt-get install`, so the images would keep the Ubuntu and Python packages
-of an earlier build instead of getting the latest security updates.
+Before a build for a release, clean the build cache. Even a forced rebuild
+reuses Podman's cached steps, such as `apt-get install`, so the images
+wouldn't get the latest security updates.
 
 ```bash
 scripts/clean-build-cache --dry-run    # show what would be removed
 scripts/clean-build-cache              # remove it, after a confirmation
-scripts/build-wrapper lumi-multitorch  # builds all images, as none are left to reuse
+scripts/build-wrapper lumi-multitorch
 ```
 
-`clean-build-cache` removes, for the current account:
-- all Podman images, containers and cached build steps (`podman system reset`);
-- the cache mounts (`RUN --mount=type=cache`), such as ccache;
-- Apptainer's cache of the image layers exported as SIF files;
-- `tmp/apptainer`, Apptainer's temp directory when `/tmp` is too small.
+For the current account, `clean-build-cache` removes:
+- all Podman images, containers and cached build steps (`podman system reset`)
+- the cache mounts (`RUN --mount=type=cache`), such as ccache, unless
+  given `--keep-mounts`
+- Apptainer's layer cache, which grows by several GiB per build, and
+  `tmp/apptainer`
 
-It shows the sizes first, and refuses to run while a build is running.
+It shows the sizes first and doesn't run during a build.
 
-- **Release earlier builds first.** `podman system reset` removes all images
-  of the account, including those of earlier builds that haven't been
-  pushed to Docker Hub yet (see [Releasing](#releasing)), and those of other
-  projects. The script lists the images built after the latest release tag,
-  which probably aren't released yet. Run the builds with an account that's
-  used only for them.
-- **Keeping the cache mounts is fine:** `--keep-mounts` keeps them. ccache
-  reuses compiled objects only for identical inputs, so it doesn't change
-  the result, and without it the builds that compile from source, such as
-  PyTorch's, take much longer. Apptainer's cache doesn't change the result
-  either, but it grows by several GiB with every build.
+- **Push earlier builds first:** it removes all of the account's images,
+  including builds not yet on Docker Hub and other projects' images. The
+  script lists the builds since the latest release tag, which are probably
+  not released yet. Use an account only for the builds.
+- **Keeping the cache mounts is fine:** ccache reuses objects only for
+  identical inputs, and without it source builds such as PyTorch's take
+  much longer.
 
 ## Releasing
 
-A build directory has four scripts for releasing the build, which run in
-the build directory, `builds/<release>/`. They're run by two accounts: the
-**builder**, which built the images and has them in its Podman storage, and
-the **admin**, which has the SSH access to LUMI and the GitHub permissions.
+Four scripts in the build directory, `builds/<release>/`, release the
+build. Two accounts run them: the **builder**, which has the images in its
+Podman storage, and the **admin**, which has SSH access to LUMI and the
+GitHub permissions.
 
 | Script | Account | What it does |
 |---|---|---|
-| `<release>-post.sh` | builder | Finds the previous release from the git tags and fills it in the release notes, fills in the package changes of the full image since the previous release in place of the `<PACKAGE-CHANGES>` line, scans the full image for known vulnerabilities and writes them to `<release>-scan.md`, and runs `<release>-test.sh` if `.env` exists |
-| `<release>-test.sh` | any account with SSH access to LUMI | Runs the tests of the full image on LUMI with `scripts/test-image.sh` and writes the results to `<release>-tests.md` |
-| `<release>-push.sh` | builder | Pushes the images to Docker Hub |
-| `<release>-release.sh` | admin | Publishes the release, see below |
+| `<release>-post.sh` | builder | Fills in the previous release and the full image's package changes in the release notes, scans the full image for vulnerabilities, and runs the tests if `.env` exists |
+| `<release>-test.sh` | any account with SSH access to LUMI | Tests the full image on LUMI, results in `<release>-tests.md` |
+| `<release>-push.sh` | builder | Pushes the images to Docker Hub and writes their digests to `.digest` files |
+| `<release>-release.sh` | admin | Publishes the release |
 
 ### Requirements
 
-- **Site settings:** `.env` in the repository root, copied from
-  [.env.example](../../.env.example): the Slurm account and SSH access for
-  the tests and the upload to LUMI.
-- **Release artifacts:** a clone of
-  [laifs-container-recipes-release-artifacts](https://github.com/lumi-ai-factory/laifs-container-recipes-release-artifacts)
-  in `releases/`. The post-build script reads the previous release's SBOM
-  from it, and the release script commits the new release's files to it.
-- **Images in Podman:** the push script pushes the images to Docker Hub
-  from the builder's Podman storage, by their names and build tag, e.g.
-  `lumi-multitorch-full-<digest>:<build tag>`. Don't remove the images
-  (`podman rmi`, `podman image prune`, `podman system reset`,
-  `scripts/clean-build-cache`) before they're pushed. Check that they're
-  there with `podman images 'lumi-multitorch-*-<digest>'`.
-- **Builder account:** `podman login docker.io` with push access to the
-  registry. For the vulnerability scan, the post-build script runs Grype and
-  Trivy with Podman (`scripts/scan-image`), which download their
-  vulnerability databases, about 5 GB, to `tmp/scan/cache/`.
-- **Admin account:**
-  - read and write access to the build directory, for the checksums and the
-    release archive;
-  - `rsync`, `ssh`, `git` and the GitHub CLI `gh`, logged in with
-    `gh auth login` with access to create releases;
-  - membership of the `appl_laifs` group on LUMI, which the release files
-    get.
+- **`.env`** in the repository root, copied from
+  [.env.example](../../.env.example): the Slurm account and SSH access to
+  LUMI.
+- **`releases/`:** a clone of
+  [laifs-container-recipes-release-artifacts](https://github.com/lumi-ai-factory/laifs-container-recipes-release-artifacts),
+  with the previous release's SBOM and, after the release, the new one's
+  files.
+- **Builder:** `podman login docker.io` with push access, and the images in
+  its Podman storage until they're pushed: don't run `podman system reset`,
+  `podman image prune` or `scripts/clean-build-cache` before. Check them
+  with `podman images 'lumi-multitorch-*-<digest>'`. The vulnerability scan
+  downloads about 5 GB of databases to `tmp/scan/cache/`.
+- **Admin:**
+  - read and write access to the build directory
+  - `rsync`, `ssh`, `git`, `jq`, `python3` and `gh`, logged in with `gh auth login`
+    with access to create releases
+  - push access to the repository, for the release tag
+  - membership of the `appl_laifs` group on LUMI
 
 ### Steps
 
-1. **Post-build:** fetch the release tags and update `releases/`, then run
-   the post-build script in the build directory:
+1. **Post-build, as the builder:** fetch the release tags, update
+   `releases/` and run the post-build script:
    ```bash
    git fetch --tags
    git -C releases pull
    cd builds/<release>
    bash <release>-post.sh
    ```
-   The previous release is the release tag `lumi-multitorch-<digest>-<build tag>`
-   with the latest build tag before this build's. Other tags, such as those
-   of hotfixes, don't count.
+   It fills in the previous release (the latest release tag before this
+   build, not counting hotfixes) and the full image's package changes in the
+   release notes, and scans the full image for vulnerabilities to
+   `<release>-scan.md`. If `.env` exists, it also runs the tests; otherwise
+   run `bash <release>-test.sh` later from an account that can reach LUMI.
+   To scan again, e.g. after a delay, delete `<release>-scan.md` and run the
+   script again.
+2. **Notes:**
+   - In `<release>-release.md`, fill in "Major updates" and "Other changes".
+     For the first release of the recipe, remove the `<PACKAGE-CHANGES>`
+     line.
+   - In `<release>-scan.md`, replace the `<SCAN-NOTES>` line with notes on
+     the vulnerabilities, e.g. why a fix isn't included or why an advisory
+     doesn't apply.
 
-   If `.env` exists, the post-build script also runs the tests. Otherwise run
-   `bash <release>-test.sh` later, from an account that can reach LUMI.
-2. **Release notes:** fill in the "Major updates" and "Other changes"
-   sections of `<release>-release.md`. The post-build script fills in the
-   package changes in place of the `<PACKAGE-CHANGES>` line, before or after
-   you edit the notes. If it can't, because the previous release or its
-   files in `releases/` aren't found, the line stays and the release script
-   refuses to publish. For the first release of the recipe, remove the line.
-
-   The post-build script writes the known critical and high vulnerabilities
-   of the full image, by package, to `<release>-scan.md`, which the release
-   notes link to. Write notes on them in place of its `<SCAN-NOTES>` line,
-   e.g. why a package with a fix isn't updated, or that an advisory doesn't
-   apply to the image. The release script refuses to publish while the line
-   is there. If the scan fails, run the post-build script again. To scan
-   again later, e.g. because the release is delayed, delete
-   `<release>-scan.md` and run the post-build script.
-3. **Tag:** tag the commit the images were built from with the release ID,
-   as an annotated tag, and push the tag. The commit is in the build log,
-   `<release>.log`.
-   ```bash
-   git tag -a <release> -m "Release <release>" <commit>
-   git push origin <release>
-   ```
-   The post-build script of the next release finds this release by its tag.
-4. **Push the images, as the builder:** in the build directory, run
+   The release script refuses to publish while either line is there.
+3. **Push, as the builder:**
    ```bash
    bash <release>-push.sh
    ```
-   It checks that all images are in the builder's Podman storage, then
-   pushes each to Docker Hub, `docker.io/lumiaifactory/lumi-multitorch`,
-   with three tags: the build (`<image>-<digest>-<build tag>`), the latest
-   build of the digest (`<image>-<digest>`) and the latest build (`<image>`).
-5. **Publish, as the admin:** in the build directory, run
+   It pushes each image to `docker.io/lumiaifactory/lumi-multitorch` with
+   three tags, `<image>-<digest>-<build tag>`, `<image>-<digest>` and
+   `<image>`, and writes each image's digest to a `.digest` file.
+4. **Publish, as the admin:**
    ```bash
    bash <release>-release.sh
    ```
-   This:
-   - stops before publishing anything if the previous release or the
-     package changes aren't filled in the release notes, the vulnerability
-     scan or its notes (`<SCAN-NOTES>`) aren't written, or an image's build
-     tag isn't on Docker Hub, i.e. the push script hasn't run;
-   - warns if the vulnerability scan is more than 3 days old, and asks
-     whether to publish it anyway when run in a terminal;
-   - writes the checksums of the files to publish to `<release>.sha256`, so
-     that they include the edited release notes and the test results;
-   - uploads the SIF images and the other files to the release directory on
-     LUMI, `/appl/local/laifs/containers/<release>/`;
-   - creates the GitHub release with the release notes and an archive of the
-     text files;
-   - copies the text files to `releases/` and commits them there.
-6. **Release artifacts, as the admin:** push the commit in `releases/`:
+   It checks that the notes are filled in and that the images are on Docker
+   Hub with the pushed digests, and warns if the scan is more than 3 days
+   old. Then it:
+   - tags the build's commit, from `<release>.log`, with the release ID and
+     pushes the tag
+   - adds the full image's Docker Hub digest and SIF checksum to its
+     CycloneDX SBOM
+   - writes the checksums of the published files to `<release>.sha256`
+   - uploads the files to `/appl/local/laifs/containers/<release>/` on LUMI
+   - creates the GitHub release
+   - commits the text files to `releases/`
+5. **Release artifacts, as the admin:**
    ```bash
    git -C releases push
    ```
@@ -242,7 +225,7 @@ The Docker Hub repository and the directory on LUMI are set in the vars
 file: `release_registry_host`, `release_registry_namespace` and
 `release_base_dir`.
 
-### Release Files
+### Release files
 
 In addition to the files of every build (see the
 [repository README](../../README.md#outputs)), a release has:
@@ -251,6 +234,7 @@ In addition to the files of every build (see the
 |---|---|
 | `<release>-release.md` | Release notes, with the package changes of the full image |
 | `<release>-scan.md` | Known critical and high vulnerabilities of the full image, with the notes on them (experimental) |
-| `lumi-multitorch-full-<digest>-<build tag>.cdx.json` | SBOM of the full image in CycloneDX format, for vulnerability scanners (experimental) |
+| `lumi-multitorch-full-<digest>-<build tag>.cdx.json` | SBOM of the full image in CycloneDX format, for vulnerability scanners, with the image's digest on Docker Hub and its SIF file's SHA-256 (experimental) |
+| `lumi-multitorch-<image>-<digest>-<build tag>.digest` | Digest of each image's manifest on Docker Hub, e.g. for `podman pull docker.io/lumiaifactory/lumi-multitorch@<digest>` |
 | `<release>-tests.md` | Test results of the full image |
 | `<release>.sha256` | Checksums of the published files, written by the release script |
