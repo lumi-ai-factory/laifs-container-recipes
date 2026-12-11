@@ -15,31 +15,31 @@ ARG BASE_APT_PACKAGES
 
 RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lists,target=/var/lib/apt/lists,sharing=locked \
-  #
-  set -e;\
-  #
-  printf '%s\n' 'Dpkg::Use-Pty "0";' > /etc/apt/apt.conf.d/99no-progress; \
-  #
-  # Retry failed downloads, e.g. temporary 503 errors from package mirrors.
-  # Applies to all apt commands in this image and the images built on it.
-  #
-  printf '%s\n' 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/99retries; \
-  #
-  # Enable man pages with unminimize and install the packages needed
-  # before ROCm
-  #
-  # Keep downloaded packages in the apt cache mount during this step
-  mv /etc/apt/apt.conf.d/docker-clean /etc/apt/docker-clean.disabled; \
-  apt-get update; \
-  #
-  # Upgrade the packages of the Ubuntu image to their latest versions, e.g.
-  # for security updates released after the image. unminimize also runs
-  # apt-get upgrade on a minimized image, but only as a side effect.
-  apt-get -y upgrade; \
-  #
-  yes | unminimize; \
-  apt-get -y --no-install-recommends install man locales ${BASE_APT_PACKAGES}; \
-  mv /etc/apt/docker-clean.disabled /etc/apt/apt.conf.d/docker-clean
+    #
+    set -e;\
+    #
+    printf '%s\n' 'Dpkg::Use-Pty "0";' > /etc/apt/apt.conf.d/99no-progress; \
+    #
+    # Retry failed downloads, e.g. temporary 503 errors from package mirrors.
+    # Applies to all apt commands in this image and the images built on it.
+    #
+    printf '%s\n' 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/99retries; \
+    #
+    # Enable man pages with unminimize and install the packages needed
+    # before ROCm
+    #
+    # Keep downloaded packages in the apt cache mount during this step
+    mv /etc/apt/apt.conf.d/docker-clean /etc/apt/docker-clean.disabled; \
+    apt-get update; \
+    #
+    # Upgrade the packages of the Ubuntu image to their latest versions, e.g.
+    # for security updates released after the image. unminimize also runs
+    # apt-get upgrade on a minimized image, but only as a side effect.
+    apt-get -y upgrade; \
+    #
+    yes | unminimize; \
+    apt-get -y --no-install-recommends install man locales ${BASE_APT_PACKAGES}; \
+    mv /etc/apt/docker-clean.disabled /etc/apt/apt.conf.d/docker-clean
 
 FROM base as rocm
 
@@ -53,83 +53,73 @@ ARG ROCM_APT_PACKAGES
 
 RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lists,target=/var/lib/apt/lists,sharing=locked \
-  #
-  set -ue;\
-  #
-  # Add ROCm and AMDGPU repositories (repo.radeon.com)
-  #
-  # Prefer the ROCm packages over Ubuntu's own packages of the same names
-  printf "Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 800\n" \
-    > /etc/apt/preferences.d/rocm-pin-prio-800; \
-  #
-  # Download and install GPG key
-  mkdir --parents --mode=0755 /etc/apt/keyrings; \
-  # ROCm release signing key
-  wget -nv ${ROCM_REPO}/rocm.gpg.key -O - \
-    | gpg --dearmor \
-    | tee /etc/apt/keyrings/rocm.gpg > /dev/null; \
-  #
-  printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] ${ROCM_REPO}/apt/${ROCM_VERSION}/ noble main\n" \
-    | tee /etc/apt/sources.list.d/rocm.list; \
-  printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] ${AMDGPU_REPO}/${AMDGPU_VERSION}/ubuntu noble main\n" \
-    | tee /etc/apt/sources.list.d/amdgpu.list; \
-  #
-  # Install only the kernel files for the target GPU architecture. rocBLAS,
-  # hipBLASLt and MIOpen ship precompiled kernels for all supported GPUs in
-  # separate files per architecture, and the images only run on the target
-  # one.
-  #
-  printf '%s\n' \
-    'path-exclude=/opt/rocm*/lib/rocblas/library/*gfx*' \
-    'path-exclude=/opt/rocm*/lib/hipblaslt/library/*gfx*' \
-    'path-exclude=/opt/rocm*/share/miopen/db/*gfx*' \
-    "path-include=/opt/rocm*/lib/rocblas/library/*${ROCM_GPU_ARCH}*" \
-    "path-include=/opt/rocm*/lib/hipblaslt/library/*${ROCM_GPU_ARCH}*" \
-    "path-include=/opt/rocm*/share/miopen/db/*${ROCM_GPU_ARCH}*" \
-    > /etc/dpkg/dpkg.cfg.d/rocm-${ROCM_GPU_ARCH}-only; \
-  #
-  # Leave out composable_kernel's prebuilt kernel libraries
-  # (libdevice_{conv,gemm,reduction,contraction,other}_operations.a, 4.6 GB
-  # for all GPUs), which composablekernel-dev installs as a dependency of
-  # rocm-libs. They're only for compiling programs against composable_kernel's
-  # device instances. MIOpen has its kernels compiled in, PyTorch is built
-  # without composable_kernel, and xFormers, Flash Attention and vLLM build
-  # their own copies. Its headers and CMake files are kept, but a CMake
-  # project using the composable_kernel::device_*_operations targets fails.
-  #
-  printf '%s\n' \
-    'path-exclude=/opt/rocm*/lib/libdevice_*_operations.a' \
-    > /etc/dpkg/dpkg.cfg.d/rocm-no-ck-instances; \
-  #
-  # Install ROCm packages
-  #
-  # Keep downloaded packages in the apt cache mount during this step
-  mv /etc/apt/apt.conf.d/docker-clean /etc/apt/docker-clean.disabled; \
-  apt-get update; \
-  apt-get install -y --no-install-recommends ${ROCM_APT_PACKAGES}; \
-  mv /etc/apt/docker-clean.disabled /etc/apt/apt.conf.d/docker-clean; \
-  #
-  # Add ROCm to the library path
-  echo /opt/rocm/lib > /etc/ld.so.conf.d/rocm-30.conf && \
-  ldconfig
+    #
+    set -ue;\
+    #
+    # Add ROCm and AMDGPU repositories (repo.radeon.com)
+    #
+    # Prefer the ROCm packages over Ubuntu's own packages of the same names
+    printf "Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 800\n" \
+      > /etc/apt/preferences.d/rocm-pin-prio-800; \
+    #
+    # Download and install GPG key
+    mkdir --parents --mode=0755 /etc/apt/keyrings; \
+    # ROCm release signing key, via a file so that a failed download stops here
+    wget -nv ${ROCM_REPO}/rocm.gpg.key -O /tmp/rocm.gpg.key; \
+    gpg --dearmor --yes -o /etc/apt/keyrings/rocm.gpg /tmp/rocm.gpg.key; \
+    rm /tmp/rocm.gpg.key; \
+    #
+    printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] ${ROCM_REPO}/apt/${ROCM_VERSION}/ noble main\n" \
+      | tee /etc/apt/sources.list.d/rocm.list; \
+    printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] ${AMDGPU_REPO}/${AMDGPU_VERSION}/ubuntu noble main\n" \
+      | tee /etc/apt/sources.list.d/amdgpu.list; \
+    #
+    # Install only the target GPU's rocBLAS, hipBLASLt and MIOpen kernel files
+    printf '%s\n' \
+      'path-exclude=/opt/rocm*/lib/rocblas/library/*gfx*' \
+      'path-exclude=/opt/rocm*/lib/hipblaslt/library/*gfx*' \
+      'path-exclude=/opt/rocm*/share/miopen/db/*gfx*' \
+      "path-include=/opt/rocm*/lib/rocblas/library/*${ROCM_GPU_ARCH}*" \
+      "path-include=/opt/rocm*/lib/hipblaslt/library/*${ROCM_GPU_ARCH}*" \
+      "path-include=/opt/rocm*/share/miopen/db/*${ROCM_GPU_ARCH}*" \
+      > /etc/dpkg/dpkg.cfg.d/rocm-${ROCM_GPU_ARCH}-only; \
+    #
+    # Leave out composable_kernel's prebuilt libdevice_*_operations.a (4.6 GB):
+    # nothing in the images links them, but CMake projects using the
+    # composable_kernel::device_*_operations targets fail without them.
+    printf '%s\n' \
+      'path-exclude=/opt/rocm*/lib/libdevice_*_operations.a' \
+      > /etc/dpkg/dpkg.cfg.d/rocm-no-ck-instances; \
+    #
+    # Install ROCm packages
+    #
+    # Keep downloaded packages in the apt cache mount during this step
+    mv /etc/apt/apt.conf.d/docker-clean /etc/apt/docker-clean.disabled; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ${ROCM_APT_PACKAGES}; \
+    mv /etc/apt/docker-clean.disabled /etc/apt/apt.conf.d/docker-clean; \
+    #
+    # Add ROCm to the library path
+    echo /opt/rocm/lib > /etc/ld.so.conf.d/rocm-30.conf && \
+    ldconfig
 
 ARG EXTRA_LOCALES
 ARG EXTRA_APT_PACKAGES
 
 RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lists,target=/var/lib/apt/lists,sharing=locked \
-  #
-  set -e;\
-  #
-  # Install extra packages and additional locales after ROCm, so that
-  # changing them doesn't reinstall ROCm
-  #
-  # Keep downloaded packages in the apt cache mount during this step
-  mv /etc/apt/apt.conf.d/docker-clean /etc/apt/docker-clean.disabled; \
-  apt-get update; \
-  apt-get install -y --no-install-recommends ${EXTRA_APT_PACKAGES}; \
-  locale-gen ${EXTRA_LOCALES}; \
-  mv /etc/apt/docker-clean.disabled /etc/apt/apt.conf.d/docker-clean
+    #
+    set -e;\
+    #
+    # Install extra packages and additional locales after ROCm, so that
+    # changing them doesn't reinstall ROCm
+    #
+    # Keep downloaded packages in the apt cache mount during this step
+    mv /etc/apt/apt.conf.d/docker-clean /etc/apt/docker-clean.disabled; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ${EXTRA_APT_PACKAGES}; \
+    locale-gen ${EXTRA_LOCALES}; \
+    mv /etc/apt/docker-clean.disabled /etc/apt/apt.conf.d/docker-clean
 
 RUN git config --global advice.detachedHead false
 
