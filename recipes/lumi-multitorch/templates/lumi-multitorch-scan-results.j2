@@ -1,5 +1,5 @@
 {#- Vulnerability scan of the full image, as Markdown, <release id>-scan.md
-    of the release. Rendered after the build with scripts/j2render from the
+    of the release. Rendered after the build by scripts/scan-report from the
     JSON of scripts/scan-summary, see post.sh.j2:
 
     image       name of the image
@@ -24,24 +24,42 @@
 > **Experimental:** the scan, its summary and the CycloneDX SBOM are still
 > being tested, and their content and format may change in later releases.
 
-The SBOM of the full image was scanned on {{ scanned }} with
-{% for name, scanner in scanners.items() -%}
-{{ name }} {{ scanner.version }}
-{%- if scanner.database %} (vulnerability database of {{ scanner.database }}){% endif %}
-{{- " and " if not loop.last }}
-{%- endfor %}.
-New advisories are published daily, so these are the results at the time of
-the scan.
+This report lists the known critical and high vulnerabilities in the Ubuntu
+and Python packages of the full image, which has the packages of the rocm,
+libfabric, mpich and torch images too. It has two sections:
+
+- **[Notes](#notes):** what the vulnerabilities mean for users of the
+  image, e.g. whether they affect it, and why some packages aren't updated.
+- **[Vulnerabilities](#vulnerabilities):** a table of the affected packages,
+  then each critical and high advisory with its fix and a short description.
+{#- "scanned on <date>" on one line: the release script finds the date with grep #}
+
+The image's SBOM was scanned on {{ scanned }} with:
+{% for name, scanner in scanners.items() %}
+- {{ name }} {{ scanner.version }}
+{%- if scanner.database %}, vulnerability database of {{ scanner.database }}{% endif %}
+{%- endfor %}
+
+New advisories are published daily, so a later scan may find more. To scan
+the image with other tools, use its SBOM in CycloneDX format,
+`{{ image }}.cdx.json`.
+
+## Notes
+
+<SCAN-NOTES>
+
+## Vulnerabilities
 {% if packages %}
-Known critical and high vulnerabilities, by package, Ubuntu's by source
-package. An advisory reported by both scanners, under both a GHSA ID and its
-CVE, or in several packages built from the same source, is counted once.
-Severities are GitHub's for Python packages and Ubuntu's for Ubuntu
-packages, or else the highest the scanners report, e.g. from NVD.
-Advisories marked "NVD only" aren't in GitHub's advisory database yet, and
-are matched by NVD's version ranges, which are often broader. The
-advisories of the Linux kernel's header packages, e.g. `linux-libc-dev`, are
-left out, as a container runs on the host's kernel.
+The table lists the vulnerabilities by package, and Ubuntu packages by their
+source package. Each advisory is counted once per package and once in the
+total, even if both scanners report it or it has both a CVE and a GHSA ID.
+
+- **Severity:** GitHub's for Python packages, Ubuntu's for Ubuntu packages,
+  or else the highest that the scanners report.
+- **(NVD):** the advisory is only in NVD so far, whose version ranges are
+  often broader than GitHub's.
+- **Kernel headers**, e.g. `linux-libc-dev`, are left out: they contain only
+  header files, and a container runs on the host's kernel.
 
 **Fixed in:** the version that fixes the package's advisories, and how many
 have no fix yet.
@@ -57,25 +75,30 @@ have no fix yet.
 {%- if p.unfixed %} {{ p.unfixed }} with no fix yet{% endif %} |
 {%- endfor %}
 
-In total {{ totals.critical }} critical and {{ totals.high }} high, in {{ packages | length }} packages.
+In total {{ totals.critical }} critical and {{ totals.high }} high, in {{ packages | length }} package{{ "s" if packages | length != 1 }}.
 {%- for level in ["CRITICAL", "HIGH"] %}
-{%- set listed = advisories | selectattr("severity", "equalto", level) | unique(attribute="id") | list %}
+{#- Each advisory once, with all its packages, by package; sort is stable,
+    so each package's advisories keep their order #}
+{%- set listed = advisories | selectattr("severity", "equalto", level) | groupby("id") | sort(attribute="list.0.source") | list %}
 {%- if listed %}
 
-{{ level.capitalize() }}:
-{% for a in listed %}
+### {{ level.capitalize() }} vulnerabilities
+
+| Advisory | Package | Fixed in | Description |
+|---|---|---|---|
+{%- for id, same in listed %}
+{%- set a = same[0] %}
+{%- set sources = same | map(attribute="source") | unique | list %}
+{%- set fixed = same | map(attribute="fixed") | sum(start=[]) | unique | list %}
 {%- set prefix = a.source ~ ": " %}
 {%- set title = a.title[prefix | length:] if a.title and a.title.lower().startswith(prefix.lower()) else a.title %}
-- **[{{ a.id }}]({{ a.link }})**{{ " (NVD only)" if not a.own_database }} in `{{ a.source }}` `{{ a.version }}`
-{%- if title %}: {{ title }}{{ "" if title.endswith(".") else "." }}{% else %}.{% endif %}
-{%- if a.fixed %} Fixed in `{{ a.fixed | join("`, `") }}`.{% else %} No fix yet.{% endif %}
+{#- A | in the title would end the table cell #}
+| [{{ a.id }}]({{ a.link }}){{ " (NVD)" if not a.own_database }} | `{{ sources | join("`, `") }}` |
+{{- " `" ~ fixed | join("`, `") ~ "` " if fixed else " No fix yet " }}|
+{%- if title %} {{ title | replace("|", "\\|") }}{{ "" if title.endswith(".") else "." }}{% endif %} |
 {%- endfor %}
 {%- endif %}
 {%- endfor %}
-{% else %}
+{%- else %}
 No known critical or high vulnerabilities.
-{% endif %}
-<SCAN-NOTES>
-
-The SBOM of the full image in CycloneDX format, for other scanners, is in
-`{{ image }}.cdx.json`.
+{%- endif %}

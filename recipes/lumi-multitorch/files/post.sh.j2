@@ -60,14 +60,10 @@ scan_name="{{image_build_name("full")}}"
 scan_dir="$repo_root/tmp/scan/{{release_id}}"
 if [ -f "$scan_results" ]; then
     echo "Skipping vulnerability scan: $scan_results exists, delete it to scan again"
-elif scan-image full "$build_dir" > /dev/null &&
-     scan-summary \
-         "$scan_dir/$scan_name.grype.json" "$scan_dir/$scan_name.trivy.json" \
-         > "$scan_dir/$scan_name-scan.json" &&
-     cp "$scan_dir/$scan_name.cdx.json" . &&
-     (cd "$repo_root" && j2render \
-         recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-scan-results.j2 \
-         "$scan_dir/$scan_name-scan.json") > "$scan_results"; then
+elif scan-report -o "$scan_results" \
+         -t "$repo_root/recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-scan-results.j2" \
+         full "$build_dir" &&
+     cp "$scan_dir/$scan_name.cdx.json" .; then
     echo "Vulnerability scan written to $scan_results, write the notes on it in place of the <SCAN-NOTES> line"
 else
     # Leave no partial file, which would skip the scan on the next run

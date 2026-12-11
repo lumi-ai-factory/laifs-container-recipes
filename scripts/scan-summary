@@ -10,7 +10,19 @@ package, so the summary groups Ubuntu packages by their source and counts
 each advisory once. Kernel header packages are left out, as their advisories
 concern the host's kernel.
 
-Usage: scan-summary <image>.grype.json <image>.trivy.json > <image>-scan.json
+Usage: scan-summary [-o output] <scan dir>/<image>
+
+  Reads <image>.grype.json, <image>.trivy.json and <image>.trivy-db.json in
+  the scan directory, e.g.
+  tmp/scan/<build>/lumi-multitorch-full-<variant>-<build id>
+
+  -o  output file, - for stdout; default <image>-scan.json in the scan
+      directory
+
+  To render the report, pipe the output to j2render in the repository root,
+  e.g.
+  scripts/scan-summary -o - tmp/scan/<build>/<image> |
+      scripts/j2render recipes/lumi-multitorch/templates/lumi-multitorch-scan-results.j2 -
 
 Output:
 
@@ -27,6 +39,7 @@ Output:
               own_database false if only another database has it, e.g. NVD
 """
 
+import argparse
 import functools
 import json
 import re
@@ -303,28 +316,29 @@ def summarize(advisories):
     return packages, totals
 
 
-def trivy_database(trivy_file):
+def trivy_database(prefix):
     """The date of Trivy's vulnerability database, from its metadata saved
     by scan-image next to Trivy's report, or None"""
-    metadata = trivy_file.with_name(trivy_file.name.removesuffix(".trivy.json") + ".trivy-db.json")
     try:
-        return json.loads(metadata.read_text())["UpdatedAt"][:10]
+        return json.loads(Path(prefix + ".trivy-db.json").read_text())["UpdatedAt"][:10]
     except (OSError, ValueError, KeyError):
         return None
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    grype_file, trivy_file = map(Path, sys.argv[1:])
-    grype = json.loads(grype_file.read_text())
-    trivy = json.loads(trivy_file.read_text())
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("prefix", help="<scan dir>/<image>")
+    parser.add_argument("-o", "--output", help="output file, - for stdout; default <image>-scan.json")
+    args = parser.parse_args()
+    prefix = args.prefix
+    grype = json.loads(Path(prefix + ".grype.json").read_text())
+    trivy = json.loads(Path(prefix + ".trivy.json").read_text())
 
     advisories = merge([*grype_findings(grype), *trivy_findings(trivy)])
     packages, totals = summarize(advisories)
     descriptor = grype.get("descriptor", {})
-    json.dump({
-        "image": grype_file.name.removesuffix(".grype.json"),
+    summary = json.dumps({
+        "image": Path(prefix).name,
         "scanned": descriptor.get("timestamp", "")[:10],
         "scanners": {
             "Grype": {
@@ -333,14 +347,20 @@ def main():
             },
             "Trivy": {
                 "version": trivy.get("Trivy", {}).get("Version", ""),
-                "database": trivy_database(trivy_file),
+                "database": trivy_database(prefix),
             },
         },
         "totals": totals,
         "packages": packages,
         "advisories": advisories,
-    }, sys.stdout, indent=1)
-    print()
+    }, indent=1) + "\n"
+    if args.output == "-":
+        sys.stdout.write(summary)
+    else:
+        # Written only once complete, so a failed run leaves no partial file
+        output = Path(args.output or prefix + "-scan.json")
+        output.write_text(summary)
+        print(f"Summary written to {output}", file=sys.stderr)
 
 
 if __name__ == "__main__":

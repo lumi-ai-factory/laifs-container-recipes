@@ -4,11 +4,13 @@
 # to CycloneDX with sbom-to-cyclonedx and scan it with Grype and Trivy, run
 # with Podman.
 #
-# Usage: scripts/scan-image [-a] [-s grype|trivy|all] [image] [build dir]
+# Usage: scripts/scan-image [-a] [-q] [-s grype|trivy|all] [image] [build dir]
 #
 #   image      image of the build, default full
 #   build dir  default the latest build under builds/ with the image's SBOM
 #   -a         show all severities, not only high and critical
+#   -q         don't show the tables; print the path of the reports without
+#              their suffixes, <out dir>/<image name>, for scan-summary
 #   -s         scanner, default all
 #
 # Writes the SBOM and the reports, with all severities, to tmp/scan/<build>/,
@@ -27,9 +29,11 @@ usage() {
 
 scanner=all
 all_severities=false
-while getopts "as:h" opt; do
+quiet=false
+while getopts "aqs:h" opt; do
     case $opt in
         a) all_severities=true ;;
+        q) quiet=true ;;
         s) scanner=$OPTARG ;;
         *) usage ;;
     esac
@@ -84,7 +88,7 @@ if [[ $scanner == grype || $scanner == all ]]; then
         -e GRYPE_DB_CACHE_DIR=/cache "$GRYPE_IMAGE" \
         "sbom:/scan/$name.cdx.json" -q -o "json=/scan/$name.grype.json"
     # Grype can't filter its table by severity, so make it from the report
-    jq -r --argjson all "$all_severities" '
+    $quiet || jq -r --argjson all "$all_severities" '
         ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"] as $order
         | ["NAME", "INSTALLED", "FIXED IN", "TYPE", "VULNERABILITY", "SEVERITY"],
           (.matches
@@ -99,8 +103,9 @@ fi
 if [[ $scanner == trivy || $scanner == all ]]; then
     echo "== Trivy ($TRIVY_IMAGE)" >&2
     # Leave out kernel header packages, which Trivy matches to all advisories
-    # of the kernel, though a container runs on the host's. Grype does by
-    # default (match-upstream-kernel-headers: false).
+    # of the kernel, though they contain only header files and a container
+    # runs on the host's kernel. Grype does by default
+    # (match-upstream-kernel-headers: false).
     cat > "$out_dir/trivy-ignore.rego" <<'EOF'
 package trivy
 
@@ -108,7 +113,8 @@ import rego.v1
 
 default ignore := false
 
-# Kernel header packages: their advisories concern the running kernel
+# Kernel header packages: their advisories concern the kernel's code, which
+# runs on the host
 ignore if input.PkgName == "linux-libc-dev"
 
 ignore if startswith(input.PkgName, "linux-headers-")
@@ -120,8 +126,10 @@ EOF
     cp "$cache_dir/trivy/trivy/db/metadata.json" "$out_dir/$name.trivy-db.json"
     severity=HIGH,CRITICAL
     $all_severities && severity=UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-    podman run --rm -v "$out_dir":/scan:Z "$TRIVY_IMAGE" \
+    $quiet || podman run --rm -v "$out_dir":/scan:Z "$TRIVY_IMAGE" \
         convert -q --severity "$severity" --format table "/scan/$name.trivy.json"
 fi
 
 echo "Reports in $out_dir" >&2
+$quiet && echo "$out_dir/$name"
+exit 0

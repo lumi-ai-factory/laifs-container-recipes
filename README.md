@@ -41,9 +41,9 @@ The recipes in this repository:
 
 ### Scripts
 
-`test-image.sh` and `scan-summary` are run only by the release scripts, which
-a recipe writes to its build directory, such as the lumi-multitorch post-build
-script.
+`test-image.sh` is run only by the release scripts, which a recipe writes to
+its build directory, such as the lumi-multitorch post-build script.
+`scan-summary` is run by `scan-report`.
 
 | Script | Purpose |
 |---|---|
@@ -54,10 +54,12 @@ script.
 | **Releasing** | |
 | `j2render` | Renders a Jinja2 template with YAML or JSON variables |
 | `package_version_diff.py` | Lists the package changes between two SBOMs |
+| `package-versions` | Lists the package versions of the supported releases |
 | `test-image.sh` | Tests an image on a remote host |
 | **Security** | |
 | `scan-image` | Scans an image with Grype and Trivy |
 | `sbom-to-cyclonedx` | Converts SBOMs to CycloneDX |
+| `scan-report` | Scans an image and writes the vulnerability report |
 | `scan-summary` | Merges the Grype and Trivy reports of an image |
 | **Maintenance** | |
 | `create-github-login` | Saves a GitHub token for the builds |
@@ -139,6 +141,11 @@ scripts/build-images dump <rendered recipe>.yaml
 scripts/scan-image [image] [build dir]    # default: the full image of the latest build
 ```
 It shows the high and critical findings, or all with `-a`, and writes the reports with all severities to `tmp/scan/<build>/`.
+
+`scan-report` scans an image the same way and writes the vulnerability report as Markdown, as the lumi-multitorch post-build script does for a release:
+```bash
+scripts/scan-report [image] [build dir]   # writes tmp/scan/<build>/<build>-scan.md
+```
 
 ## Outputs
 
