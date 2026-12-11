@@ -133,15 +133,6 @@ RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
 
 RUN git config --global advice.detachedHead false
 
-RUN set -e;\
-  #
-  # Add SBOM
-  #
-  apt_json="$(dpkg-query -W -f='${Package}\t${Version}\n' | jq -R -s 'split("\n")[:-1] | map(split("\t") | {name: .[0], version: .[1]})')"; \
-  jq -n \
-    --argjson apt "$apt_json" \
-    '{apt: $apt}' > /.sbom.json;
-
 ENV ROCM_PATH=/opt/rocm
 # Some tools look for ROCm in ROCM_HOME instead, e.g. vLLM's collect_env
 ENV ROCM_HOME=/opt/rocm

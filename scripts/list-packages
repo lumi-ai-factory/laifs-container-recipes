@@ -1,0 +1,26 @@
+#!/bin/sh
+#
+# List the packages of an image as JSON, for its SBOM. Run inside the image:
+#
+#   podman run -i --rm --network=none --entrypoint /bin/sh <image> -s < scripts/list-packages
+#   apptainer exec --cleanenv <image>.sif /bin/sh -s < scripts/list-packages
+#
+# --cleanenv keeps the host's environment, e.g. PYTHONHOME, from changing the
+# result.
+#
+# Prints:
+# - each Ubuntu package as {name, version, source, source_version}, one per
+#   line (Debian names and versions need no escaping)
+# - the Python packages as one JSON array, unless the Python on PATH is
+#   Ubuntu's (prefix /usr), whose packages are Ubuntu packages
+#
+# build-images makes the SBOM, {apt: [...], pip: [...]}, of the output with:
+#
+#   jq -s '{apt: map(objects)} + (map(arrays) | if length > 0 then {pip: .[0]} else {} end)'
+
+set -eu
+
+dpkg-query -W -f='{"name":"${Package}","version":"${Version}","source":"${source:Package}","source_version":"${source:Version}"}\n'
+if python3 -c 'import sys; sys.exit(sys.prefix == "/usr")' 2> /dev/null; then
+    python3 -m pip list --format=json --disable-pip-version-check
+fi

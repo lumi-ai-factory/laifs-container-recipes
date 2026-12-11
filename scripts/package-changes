@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """List the package changes between two image SBOMs as JSON.
 
-The SBOMs are the /.sbom.json files of the images, {manager: [{name,
-version}]}, e.g. {"apt": [...], "pip": [...]}. The output has only the package
+The SBOMs are the <image>.json files that build-images writes, {manager:
+[{name, version}]}, e.g. {"apt": [...], "pip": [...]}. The output has only the package
 managers with changes, and only the groups with packages:
 
     {"old": "<old SBOM file name>", "new": "<new SBOM file name>",

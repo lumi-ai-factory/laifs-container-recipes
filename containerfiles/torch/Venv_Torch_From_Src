@@ -167,16 +167,7 @@ RUN set -e; \
     torchcodec==${TORCHCODEC_VERSION} \
     --index-url=${TORCHCODEC_PIP_URL} && \
   # pip install "git+${FAKE_TRITON_REPO}@${FAKE_TRITON_COMMIT}" && \
-  python -c "import torch; print(torch.__version__)"; \
-  #
-  # Add SBOM
-  #
-  apt_json="$(dpkg-query -W -f='${Package}\t${Version}\n' | jq -R -s 'split("\n")[:-1] | map(split("\t") | {name: .[0], version: .[1]})')" && \
-  pip_json="$(pip list --format=json)" && \
-  jq -n \
-    --argjson apt "$apt_json" \
-    --argjson pip "$pip_json" \
-    '{apt: $apt, pip: $pip}' > /.sbom.json
+  python -c "import torch; print(torch.__version__)"
 
 # force all RCCL streams to be high priority
 ENV TORCH_NCCL_HIGH_PRIORITY=1

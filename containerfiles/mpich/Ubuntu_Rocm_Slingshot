@@ -222,14 +222,7 @@ RUN --mount=from=builder,source=/debs,target=/debs,ro \
     #
     # Install all built Ubuntu packages
     #
-    dpkg -i /debs/*.deb; \
-    #
-    # Add SBOM
-    #
-    apt_json="$(dpkg-query -W -f='${Package}\t${Version}\n' | jq -R -s 'split("\n")[:-1] | map(split("\t") | {name: .[0], version: .[1]})')"; \
-    jq -n \
-      --argjson apt "$apt_json" '{apt: $apt}' \
-      > /.sbom.json;
+    dpkg -i /debs/*.deb
 
 ENV MPIR_CVAR_CH4_OFI_ENABLE_HMEM=1
 ENV MPIR_CVAR_CH4_OFI_ENABLE_MR_HMEM=1

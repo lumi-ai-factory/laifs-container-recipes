@@ -174,24 +174,25 @@ inspect_image() {
 
 
 save_sbom() {
-    # Save the SBOM of the image (/.sbom.json) as <image>-<tag>.json, if the
-    # image has one. Copied out of a created container that isn't started,
-    # so the image's entrypoint doesn't run.
+    # Write the SBOM of the image as <image>-<tag>.json: {apt: [...]} and,
+    # if the Python on PATH isn't Ubuntu's, pip: [...]. The packages are listed by
+    # running scripts/list-packages in the image, without network and
+    # bypassing its entrypoint, so the SBOM is of the final image whatever
+    # its Containerfile does.
     #
     local IMAGE_NAME=$1
     local IMAGE_TAG=$2
-
     local SBOM_FILE="${BUILD_DIR}/${IMAGE_NAME}-${IMAGE_TAG}.json"
-    local CONTAINER_ID
 
-    CONTAINER_ID=$(podman create "${IMAGE_NAME}:${IMAGE_TAG}")
-    if podman cp "${CONTAINER_ID}:/.sbom.json" "$SBOM_FILE" 2>&1 | log; then
+    if podman run -i --rm --pull=never --network=none --entrypoint /bin/sh \
+            "${IMAGE_NAME}:${IMAGE_TAG}" -s < "$(dirname "$0")/list-packages" 2> >(log) |
+        jq -s '{apt: map(objects)} + (map(arrays) | if length > 0 then {pip: .[0]} else {} end)' > "$SBOM_FILE"
+    then
         log "*** SBOM saved to $SBOM_FILE"
     else
         rm -f "$SBOM_FILE"
-        log "*** No /.sbom.json in the image, SBOM not saved"
+        log "*** Could not list the packages of the image, SBOM not saved"
     fi
-    podman rm "$CONTAINER_ID" > /dev/null
 }
 
 

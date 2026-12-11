@@ -51,6 +51,7 @@ its build directory, such as the lumi-multitorch post-build script.
 | `build-wrapper` | Renders a recipe and builds its images |
 | `render-recipe` | Renders a recipe template |
 | `build-images` | Builds the images of a rendered recipe |
+| `list-packages` | Lists the packages of an image for its SBOM, run inside the image |
 | **Releasing** | |
 | `j2render` | Renders a Jinja2 template with YAML or JSON variables |
 | `package-changes` | Lists the package changes between two SBOMs |
@@ -163,7 +164,7 @@ A build directory has:
 | `<image>.tar` | OCI archive of each image |
 | `<image>.sif` | Singularity Image Format (SIF) file of each image |
 
-where `<image>` is `<image name>-<build tag>`. The SBOM is only for images whose Containerfile writes it to `/.sbom.json`, as the lumi-multitorch ones do. An image reused from an earlier build has only a `.log`, which names the reused image, and its `.json`, copied from the reused image.
+where `<image>` is `<image name>-<build tag>`. The SBOM is written by `scripts/list-packages`, run in the image. An image reused from an earlier build has only a `.log`, which names the reused image, and its `.json`.
 
 A recipe can also include its own files in the `files:` section of its template, such as release notes or scripts for testing and releasing the images. `build-wrapper` writes them to the build directory. See the [lumi-multitorch README](recipes/lumi-multitorch/README.md) for an example.
 

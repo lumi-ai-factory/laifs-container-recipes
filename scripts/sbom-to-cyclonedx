@@ -1,40 +1,35 @@
 #!/usr/bin/env python3
-"""Convert the images' SBOMs ({"apt": [...], "pip": [...]} of names and
-versions) to CycloneDX 1.7 JSON, for vulnerability scanners. Each package
-gets a purl:
+"""Convert image SBOMs ({"apt": [...], "pip": [...]}) to CycloneDX 1.7 JSON
+for vulnerability scanners. Each package gets a purl:
 
   apt  pkg:deb/ubuntu/<name>@<version>?distro=ubuntu-<release>[&upstream=<source>[@<source version>]]
   pip  pkg:pypi/<name>@<public version>
 
-Ubuntu's advisories are by source package, e.g. openssl for libssl3t64. The
-source is looked up in Ubuntu's package indexes, cached in tmp/scan/cache/,
-and given in the purl for Grype and as aquasecurity:trivy:Src* properties
-for Trivy, which otherwise matches only packages named like their source.
+Ubuntu's advisories are by source package, e.g. openssl for libssl3t64, so
+the source goes in the purl for Grype and in aquasecurity:trivy:Src*
+properties for Trivy. It comes from the SBOM (scripts/list-packages) or, for
+older SBOMs, from Ubuntu's package indexes, cached in tmp/scan/cache/.
 
-Python versions drop their local label, e.g. +lumi.aif.gfx90a.b664ea0, which
-OSV would sort after the public version, missing advisories "up to" it. The
-full version is in the property eu.lumi-ai-factory:build-version.
+Python versions lose their local label, e.g. +lumi.aif.gfx90a.b664ea0, which
+OSV would sort after the public version. The full version is in the property
+eu.lumi-ai-factory:build-version.
 
 Usage: sbom-to-cyclonedx [-d ubuntu-24.04] [-n] [-r release] [-o output] sbom.json ...
        sbom-to-cyclonedx [-i registry/repository:tag@digest] [-s image.sif] image.cdx.json
 
   -d  Ubuntu release, default from the file name, e.g. u24 is 24.04
-  -n  don't look up source packages, e.g. offline
-  -r  GitHub release, default the build in the file name if it's a tag;
-      for a patched release, its hotfix release
+  -n  don't look up missing source packages, e.g. offline
+  -r  GitHub release, default the build in the file name if it's a tag
+      (for a patched release, its hotfix release)
   -o  output file of one SBOM, - for stdout; default <image-name>.cdx.json
-      next to each SBOM
-  -i  add the image's purl, from its reference in a registry with the
-      digest of its manifest, to a CycloneDX SBOM written by this script
-  -s  add the SIF image's SHA-256 to a CycloneDX SBOM written by this
-      script, as a reference to the SIF file in the same directory
+      next to the SBOM
+  -i  add the image's purl, from its registry reference with digest
+  -s  add the SIF image's SHA-256, as a reference to the SIF file next to
+      the SBOM
 
-The image's digest is known only after it's pushed, so -i and -s update
-the SBOM in place, keeping its serial number and incrementing its version.
-Then the SBOM identifies the exact image it describes.
-
-scripts/scan-image converts and scans an image's SBOM. The release script
-of a build adds the image's digest and SIF checksum.
+-i and -s update a CycloneDX SBOM of this script in place, keeping its
+serial number and incrementing its version. The release script uses them
+once the image is pushed and its digest known.
 """
 
 import argparse
@@ -204,8 +199,14 @@ def component(manager, package, distro, sources):
     if manager == "apt":
         # e.g. the epoch's ':' must be encoded
         purl = f"pkg:deb/ubuntu/{quote(name)}@{quote(version, safe='')}?distro={distro}"
-        source, source_versions = sources.get(name, (name, {}))
-        source_version = source_versions.get(version)
+        if "source" in package:
+            source, source_version = package["source"], package["source_version"]
+            # Only a source version that differs, as from the indexes
+            if source_version == version:
+                source_version = None
+        else:
+            source, source_versions = sources.get(name, (name, {}))
+            source_version = source_versions.get(version)
         if source != name or source_version:
             upstream = f"{source}@{source_version}" if source_version else source
             purl += f"&upstream={quote(upstream, safe='')}"
@@ -231,9 +232,8 @@ def component(manager, package, distro, sources):
     return result
 
 
-def convert(sbom_file, distro, sources, release):
+def convert(sbom_file, sbom, distro, sources, release):
     """CycloneDX document of one SBOM"""
-    sbom = json.loads(sbom_file.read_text())
     unknown = set(sbom) - {"apt", "pip"}
     if unknown:
         print(f"{sbom_file}: skipping unknown package managers: {', '.join(sorted(unknown))}", file=sys.stderr)
@@ -344,7 +344,7 @@ def add_image(bom_file, image, sif):
 def main():
     parser = argparse.ArgumentParser(description="Convert the images' SBOMs to CycloneDX.")
     parser.add_argument("-d", "--distro", help="Ubuntu release, e.g. ubuntu-24.04, default from the file name")
-    parser.add_argument("-n", "--no-sources", action="store_true", help="don't look up source packages")
+    parser.add_argument("-n", "--no-sources", action="store_true", help="don't look up source packages missing from the SBOM")
     parser.add_argument("-r", "--release", help="GitHub release of the images, default from the file name if it's a tag")
     parser.add_argument("-o", "--output", help="output file with one SBOM, - for stdout")
     parser.add_argument("-i", "--image", help="add the image's purl to a CycloneDX SBOM, from registry/repository:tag@digest")
@@ -369,13 +369,16 @@ def main():
     tags = set() if args.release else release_tags()
     sources_by_distro = {}
     for sbom_file in sboms:
+        sbom = json.loads(sbom_file.read_text())
         distro = args.distro or ubuntu_release(sbom_file)
-        if distro not in sources_by_distro:
-            sources_by_distro[distro] = {} if args.no_sources else ubuntu_sources(distro)
-        sources = sources_by_distro[distro]
+        # Only for SBOMs without the sources, written before list-packages
+        lookup = any("source" not in p for p in sbom.get("apt", []))
+        if lookup and not args.no_sources and distro not in sources_by_distro:
+            sources_by_distro[distro] = ubuntu_sources(distro)
+        sources = sources_by_distro.get(distro, {})
         release = args.release or release_from_name(sbom_file, tags)
 
-        bom = convert(sbom_file, distro, sources, release)
+        bom = convert(sbom_file, sbom, distro, sources, release)
         text = json.dumps(bom, indent=2) + "\n"
         if args.output == "-":
             sys.stdout.write(text)
