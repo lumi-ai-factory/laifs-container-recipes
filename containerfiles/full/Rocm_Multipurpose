@@ -85,7 +85,7 @@ RUN set -ue; \
   printf "#!/bin/bash\necho ${GPU_ARCH}\n" > /opt/rocm/lib/llvm/bin/amdgpu-arch; \
   chmod a+rx /opt/rocm/lib/llvm/bin/amdgpu-arch; \
   #
-  pip install --upgrade-strategy=only-if-needed ${BUILD_PIP_PACKAGES}
+  pip install ${BUILD_PIP_PACKAGES}
 
 #
 # Build Flash Attention
