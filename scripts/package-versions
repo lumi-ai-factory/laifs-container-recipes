@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""List the installed package versions of each supported lumi-multitorch variant.
+
+Reads the full image SBOMs under the releases directory, hotfixes included,
+and prints Markdown (TEMPLATE): for each variant, newest first, apt and pip
+tables with a column for each release. Missing packages are shown as -.
+End-of-life variants (EOL_VARIANTS) are left out.
+
+Usage: package-versions [-l | -d] [-m apt|pip] [-r releases] [pattern ...]
+
+  pattern  regular expressions of whole package names, case insensitive;
+           default all
+  -l       only the latest release of each variant
+  -d       only packages whose versions differ between releases
+  -m       only apt or pip packages
+  -r       releases directory, default releases/ in the repository
+
+  e.g. package-versions -l torch vllm transformers certifi
+"""
+
+import argparse
+import json
+import re
+from pathlib import Path
+
+import jinja2
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+TEMPLATE = REPO_DIR / "recipes/lumi-multitorch/templates/lumi-multitorch-package-versions.j2"
+SBOM_NAME = re.compile(r"lumi-multitorch-full-(u\w+?)-(\d{8}_\d{6})")
+EOL_VARIANTS = {"u24r64f21m43t28"}
+
+
+def find_releases(releases_dir):
+    """{variant: {build ID: SBOM file}} of the full images of supported variants"""
+    releases = {}
+    for sbom_file in releases_dir.rglob("lumi-multitorch-full-*.json"):
+        match = SBOM_NAME.fullmatch(sbom_file.stem)
+        if match and match.group(1) not in EOL_VARIANTS:
+            variant, build_id = match.groups()
+            releases.setdefault(variant, {})[build_id] = sbom_file
+    return releases
+
+
+def package_versions(sboms, manager, patterns):
+    """{package: [version in each SBOM]} of one package manager"""
+    versions = {}
+    for i, sbom in enumerate(sboms):
+        for package in sbom.get(manager, []):
+            name = package["name"]
+            if not patterns or any(p.fullmatch(name) for p in patterns):
+                versions.setdefault(name, ["-"] * len(sboms))[i] = package["version"]
+    return versions
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("patterns", nargs="*", help="regular expressions that match whole package names")
+    # With one release, no versions differ
+    releases_group = parser.add_mutually_exclusive_group()
+    releases_group.add_argument("-l", "--latest", action="store_true", help="only the latest release of each variant")
+    releases_group.add_argument("-d", "--differ", action="store_true", help="only packages whose versions differ")
+    parser.add_argument("-m", "--manager", choices=["apt", "pip"], help="only apt or pip packages")
+    parser.add_argument("-r", "--releases", type=Path,
+                        default=REPO_DIR / "releases", help="releases directory")
+    args = parser.parse_args()
+
+    releases = find_releases(args.releases)
+    if not releases:
+        parser.exit(1, f"No full image SBOMs of supported variants in {args.releases}\n")
+    patterns = [re.compile(p, re.IGNORECASE) for p in args.patterns]
+    managers = [args.manager] if args.manager else ["apt", "pip"]
+
+    # The variables of the template, described in it
+    variants = []
+    for variant in sorted(releases, reverse=True):
+        build_ids = sorted(releases[variant], reverse=True)
+        if args.latest:
+            build_ids = build_ids[:1]
+        sboms = [json.loads(releases[variant][build_id].read_text()) for build_id in build_ids]
+        packages = {}
+        for manager in managers:
+            versions = package_versions(sboms, manager, patterns)
+            rows = [
+                {"name": name, "versions": row}
+                for name, row in sorted(versions.items(), key=lambda item: item[0].lower())
+                if not args.differ or len(set(row)) > 1
+            ]
+            if rows:
+                packages[manager] = rows
+        variants.append({"name": variant, "build_ids": build_ids, "managers": packages})
+
+    # As scripts/j2render renders the other templates
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATE.parent), undefined=jinja2.StrictUndefined)
+    print(env.get_template(TEMPLATE.name).render(differ=args.differ, variants=variants))
+
+
+if __name__ == "__main__":
+    main()
