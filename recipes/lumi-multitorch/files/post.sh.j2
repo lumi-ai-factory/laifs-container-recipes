@@ -39,7 +39,7 @@ else
     # j2render finds the template relative to the current directory
     changes_json="$(mktemp --suffix=.json)"
     changes_md="$(mktemp)"
-    if package_version_diff.py \
+    if package-changes \
            "$prev_sbom" {{image_build_name("full")}}.json > "$changes_json" &&
        (cd "$repo_root" && j2render \
            recipes/{{recipe_base_name}}/templates/{{recipe_base_name}}-package-changes.j2 \

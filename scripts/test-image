@@ -4,7 +4,7 @@
 # unless it is already there, and the tests are run with the test suite on the
 # remote host.
 #
-# Usage: test-image.sh <image file> <release name>
+# Usage: test-image <image file> <release name>
 #
 # Site specific settings are read from the .env file in the repository root,
 # see .env.example. Set LAIFS_ENV_FILE to read them from another file.

@@ -41,7 +41,7 @@ The recipes in this repository:
 
 ### Scripts
 
-`test-image.sh` is run only by the release scripts, which a recipe writes to
+`test-image` is run only by the release scripts, which a recipe writes to
 its build directory, such as the lumi-multitorch post-build script.
 `scan-summary` is run by `scan-report`.
 
@@ -53,9 +53,9 @@ its build directory, such as the lumi-multitorch post-build script.
 | `build-images` | Builds the images of a rendered recipe |
 | **Releasing** | |
 | `j2render` | Renders a Jinja2 template with YAML or JSON variables |
-| `package_version_diff.py` | Lists the package changes between two SBOMs |
+| `package-changes` | Lists the package changes between two SBOMs |
 | `package-versions` | Lists the package versions of the supported releases |
-| `test-image.sh` | Tests an image on a remote host |
+| `test-image` | Tests an image on a remote host |
 | **Security** | |
 | `scan-image` | Scans an image with Grype and Trivy |
 | `sbom-to-cyclonedx` | Converts SBOMs to CycloneDX |

@@ -20,7 +20,7 @@ another package manager, or a version that isn't valid by the rules.
 Render it as Markdown with a template and scripts/j2render, e.g.
 recipes/lumi-multitorch/templates/lumi-multitorch-package-changes.j2.
 
-Usage: package_version_diff.py old.json new.json
+Usage: package-changes old.json new.json
 """
 
 import json
@@ -97,7 +97,7 @@ def main(old_path, new_path):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        print("Usage: package_version_diff.py old.json new.json", file=sys.stderr)
+        print("Usage: package-changes old.json new.json", file=sys.stderr)
         sys.exit(1)
 
     main(sys.argv[1], sys.argv[2])

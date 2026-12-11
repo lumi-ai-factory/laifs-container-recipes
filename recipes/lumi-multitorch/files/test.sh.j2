@@ -12,4 +12,4 @@ set -euo pipefail
 
 PATH="$(realpath ../..)/scripts:$PATH"
 
-test-image.sh {{image_build_name("full")}}.sif {{release_id}} | tee {{release_id ~ '-tests.md'}}
+test-image {{image_build_name("full")}}.sif {{release_id}} | tee {{release_id ~ '-tests.md'}}
