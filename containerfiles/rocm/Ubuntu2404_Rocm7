@@ -5,6 +5,10 @@ FROM $BASE_IMAGE:$BASE_IMAGE_TAG as base
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# UTF-8 by default, also without a host locale (e.g. docker run). C.UTF-8 is
+# built into glibc. Users can choose another locale with LC_ALL or LC_*.
+ENV LANG=C.UTF-8
+
 # The apt steps below keep downloaded packages and package lists in cache
 # mounts (apt-cache, apt-lists), which persist between builds, so rebuilding
 # ROCm doesn't download it again. The docker-clean config of the Ubuntu image,
@@ -24,6 +28,17 @@ RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
     # Applies to all apt commands in this image and the images built on it.
     #
     printf '%s\n' 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/99retries; \
+    #
+    # Keep /etc/localtime a regular file after every apt run, as tzdata makes it
+    # a symlink, through which SingularityCE would mount the host's time zone
+    # over the UTC zone file.
+    #
+    printf '%s\n' '#!/bin/sh' \
+      'if [ -L /etc/localtime ]; then cp --remove-destination "$(readlink -f /etc/localtime)" /etc/localtime; fi' \
+      > /usr/local/sbin/localtime-to-file; \
+    chmod 755 /usr/local/sbin/localtime-to-file; \
+    printf '%s\n' 'DPkg::Post-Invoke { "/usr/local/sbin/localtime-to-file"; };' \
+      > /etc/apt/apt.conf.d/99localtime-file; \
     #
     # Enable man pages with unminimize and install the packages needed
     # before ROCm
