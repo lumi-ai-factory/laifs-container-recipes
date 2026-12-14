@@ -454,63 +454,52 @@ ARG BUILD_PIP_PACKAGES
 ARG FULL_PIP_PACKAGES
 
 # Install the extra Python packages last. Changing their list then only
-# reruns this step.
+# reruns this step and the checks after it.
 RUN set -eu; \
-  #
-  # Keep the PyTorch packages and our own builds (versions with +lumi.aif)
-  # at their installed versions, as constraints and as requirements. As
-  # requirements, pip also resolves their dependencies, so the extra packages
-  # can't break e.g. vLLM's exact pins, while the other installed packages may
-  # still change for them.
-  pins="$(pip list --format=freeze | grep -E -i '^(torch|torchvision|torchaudio|triton([-_]rocm)?)==|\+lumi\.aif')"; \
-  echo "$pins" > /tmp/constraints.txt; \
-  cat /tmp/constraints.txt; \
-  export PIP_CONSTRAINT=/tmp/constraints.txt; \
-  #
-  pip install $pins ${BUILD_PIP_PACKAGES} ${FULL_PIP_PACKAGES}; \
-  #
-  # Remove the CUDA libraries of bitsandbytes (libbitsandbytes_cuda*.so,
-  # about 115 MB), which its wheel ships for all platforms. On ROCm it loads
-  # the library for PyTorch's ROCm version, e.g. libbitsandbytes_rocm72.so,
-  # and the CUDA ones couldn't load anyway, as the image has no CUDA.
-  bnb_dir="$(python -c 'import importlib.util, os; s = importlib.util.find_spec("bitsandbytes"); print(os.path.dirname(s.origin) if s else "")')"; \
-  if [ -n "$bnb_dir" ]; then \
-    rm -f "$bnb_dir"/libbitsandbytes_cuda*.so; \
-    python -c "import bitsandbytes.cextension as c; assert c.BNB_BACKEND == 'ROCm', c.BNB_BACKEND"; \
-  fi; \
-  #
-  # Check that our PyTorch is still the one installed.
-  python -c "import torch; assert torch.version.hip and 'lumi.aif' in torch.__version__, torch.__version__"; \
-  #
-  # Check that the triton module is still the ROCm one
-  if [ -n "$(pip show triton-rocm 2>/dev/null)" ]; then \
-    python -c "import triton; from importlib.metadata import version; assert triton.__version__ == version('triton-rocm'), (triton.__version__, version('triton-rocm'))"; \
-  fi; \
-  #
-  # Check that the compiled extensions load, e.g. that they find their
-  # libraries and match our PyTorch build. This works without a GPU.
-  python -c "import torch, flash_attn_2_cuda, causal_conv1d_cuda, apex.amp_C, apex.fused_layer_norm_cuda, vllm._C_stable_libtorch, vllm.third_party.triton_kernels.target_info; from megatron.core.datasets import helpers_cpp"; \
-  #
-  # Reports for the build log. GPU checks show no GPU, as the build host has none.
-  python -m torch.utils.collect_env; \
-  python -m xformers.info; \
-  # Without a GPU, DeepSpeed would pick its CPU accelerator and report
-  # the built CUDA ops as not installed
-  DS_ACCELERATOR=cuda ds_report; \
-  python -m vllm.collect_env; \
-  # Unmet requirements, for information only, as some known conflicts are accepted
-  pip check || true
+    #
+    # Pin the PyTorch packages and our own builds (+lumi.aif) as constraints and
+    # requirements, so that the extra packages can't break their dependencies,
+    # such as vLLM's exact pins.
+    pins="$(pip list --format=freeze | grep -E -i '^(torch|torchvision|torchaudio|triton([-_]rocm)?)==|\+lumi\.aif')"; \
+    echo "$pins" > /tmp/constraints.txt; \
+    cat /tmp/constraints.txt; \
+    export PIP_CONSTRAINT=/tmp/constraints.txt; \
+    #
+    pip install $pins ${BUILD_PIP_PACKAGES} ${FULL_PIP_PACKAGES}; \
+    #
+    # Remove bitsandbytes' CUDA libraries (about 115 MB), unusable without CUDA.
+    # On ROCm it loads its ROCm library, e.g. libbitsandbytes_rocm72.so.
+    bnb_dir="$(python -c 'import importlib.util, os; s = importlib.util.find_spec("bitsandbytes"); print(os.path.dirname(s.origin) if s else "")')"; \
+    if [ -n "$bnb_dir" ]; then \
+      rm -f "$bnb_dir"/libbitsandbytes_cuda*.so; \
+      python -c "import bitsandbytes.cextension as c; assert c.BNB_BACKEND == 'ROCm', c.BNB_BACKEND"; \
+    fi
 
-RUN printf '#!/usr/bin/env bash\n\
-if [ "${SLURM_NNODES}" = 1 ] && [ -z "${SLURM_GPUS_ON_NODE}" ]; then\n\
-    export FI_HMEM_DISABLE_P2P=1\n\
-fi\n\
-if [ "${ROCR_USE_SLURM_LOCALID}" = 1 ] && [ -n "${SLURM_LOCALID}" ]; then\n\
-    export ROCR_VISIBLE_DEVICES="$SLURM_LOCALID"\n\
-fi\n\
-if [ "${MAP_HIP_TO_ROCR_VISIBLE_DEVICES}" = 1 ] && [ -n "${ROCR_VISIBLE_DEVICES}" ]; then\n\
-    export HIP_VISIBLE_DEVICES=`seq -s , 0 $(echo "${ROCR_VISIBLE_DEVICES%%,}" | awk -F, '\''{print NF-1}'\'')`\n\
-fi\n\
-exec "$@"\n' > /opt/oci-entrypoint.sh && chmod +x /opt/oci-entrypoint.sh
-
-ENTRYPOINT ["/opt/oci-entrypoint.sh"]
+# Check the final image, and write reports for the build log.
+RUN set -eu; \
+    #
+    # Check that our PyTorch is still the one installed.
+    python -c "import torch; assert torch.version.hip and 'lumi.aif' in torch.__version__, torch.__version__"; \
+    #
+    # Check that /etc/localtime is still a regular file, see the rocm image
+    test -f /etc/localtime; \
+    test ! -L /etc/localtime; \
+    #
+    # Check that the triton module is still the ROCm one
+    if [ -n "$(pip show triton-rocm 2>/dev/null)" ]; then \
+      python -c "import triton; from importlib.metadata import version; assert triton.__version__ == version('triton-rocm'), (triton.__version__, version('triton-rocm'))"; \
+    fi; \
+    #
+    # Check that the compiled extensions load, e.g. that they find their
+    # libraries and match our PyTorch build. This works without a GPU.
+    python -c "import torch, flash_attn_2_cuda, causal_conv1d_cuda, apex.amp_C, apex.fused_layer_norm_cuda, vllm._C_stable_libtorch, vllm.third_party.triton_kernels.target_info; from megatron.core.datasets import helpers_cpp"; \
+    #
+    # Reports for the build log. GPU checks show no GPU, as the build host has none.
+    python -m torch.utils.collect_env; \
+    python -m xformers.info; \
+    # Without a GPU, DeepSpeed would pick its CPU accelerator and report
+    # the built CUDA ops as not installed
+    DS_ACCELERATOR=cuda ds_report; \
+    python -m vllm.collect_env; \
+    # Unmet requirements, for information only, as some known conflicts are accepted
+    pip check || true
