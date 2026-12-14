@@ -187,15 +187,34 @@ RUN --mount=from=builder,source=/debs,target=/debs,ro \
     ln -s /usr/lib/x86_64-linux-gnu/libcurl.so.4.8.0 /usr/lib64/libcurl.so.4; \
     ldconfig
 
-RUN printf '#!/usr/bin/env bash\n\
-if [ "${SLURM_NNODES}" = 1 ] && [ -z "${SLURM_GPUS_ON_NODE}" ]; then\n\
-    export FI_HMEM_DISABLE_P2P=1\n\
-fi\n\
-exec "$@"\n' > /opt/oci-entrypoint.sh && chmod +x /opt/oci-entrypoint.sh
+# Entrypoint of this image and the images built on it, used by docker run and
+# singularity run (not exec). It sets the GPU environment from Slurm's:
+# - FI_HMEM_DISABLE_P2P=1 in a single-node job without GPUs from Slurm
+# - with ROCR_USE_SLURM_LOCALID=1, ROCR_VISIBLE_DEVICES=$SLURM_LOCALID
+# - with MAP_HIP_TO_ROCR_VISIBLE_DEVICES=1, HIP_VISIBLE_DEVICES numbers the
+#   GPUs of ROCR_VISIBLE_DEVICES from 0
+RUN set -eu; \
+    printf '%s\n' \
+      '#!/usr/bin/env bash' \
+      'if [ "${SLURM_NNODES}" = 1 ] && [ -z "${SLURM_GPUS_ON_NODE}" ]; then' \
+      '    export FI_HMEM_DISABLE_P2P=1' \
+      'fi' \
+      'if [ "${ROCR_USE_SLURM_LOCALID}" = 1 ] && [ -n "${SLURM_LOCALID}" ]; then' \
+      '    export ROCR_VISIBLE_DEVICES="$SLURM_LOCALID"' \
+      'fi' \
+      'if [ "${MAP_HIP_TO_ROCR_VISIBLE_DEVICES}" = 1 ] && [ -n "${ROCR_VISIBLE_DEVICES}" ]; then' \
+      '    export HIP_VISIBLE_DEVICES="$(seq -s , 0 "$(printf %s "${ROCR_VISIBLE_DEVICES%,}" | tr -cd , | wc -c)")"' \
+      'fi' \
+      'exec "$@"' \
+      > /opt/oci-entrypoint.sh; \
+    chmod +x /opt/oci-entrypoint.sh
 
 ENTRYPOINT ["/opt/oci-entrypoint.sh"]
 
-# Make default runscript compatible with OCI entrypoint.
-# This only needs to be set once in the container lineage, i.e.,
-# in the first Containerfile that includes an entrypoint.
+# Setting ENTRYPOINT clears the default command of the Ubuntu image
+CMD ["/bin/bash"]
+
+# singularity run passes arguments to the entrypoint as they are, like
+# docker run, instead of evaluating them in a shell, which would expand
+# e.g. $HOME and strip quotes in the user's command
 ENV SINGULARITY_NO_EVAL=1
