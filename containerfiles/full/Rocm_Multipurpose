@@ -237,6 +237,11 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
   git fetch --tags; \
   git checkout $VLLM_COMMIT; \
   #
+  # Save the transformers and mistral_common versions of vLLM's ROCm tests for
+  # the final stage, as newer ones can break some models
+  grep -E '^(transformers|mistral-common)==' requirements/test/rocm.txt > /wheels/constraints.txt; \
+  test $(wc -l < /wheels/constraints.txt) = 2; \
+  #
   export MAKEFLAGS="-j${MAX_JOBS}"; \
   # revisit: which of the arch defs really makes a difference
   # export AMDGPU_TARGETS=$GPU_ARCH; \
@@ -386,13 +391,10 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
 #
 FROM base
 
-# Don't send usage statistics to third parties: vLLM to stats.vllm.ai,
-# Hugging Face Hub to huggingface.co and MLflow to Databricks. DO_NOT_TRACK
-# is the common opt-out that some other tools follow as well, but MLflow
-# accepts only DO_NOT_TRACK=true, so it has its own. Users can unset these to
-# opt in. Set before the build steps, so that the build doesn't send any
-# either, nor leave an MLflow installation ID in /root/.config/mlflow, which
-# all users running the image as root would share.
+# Disable usage statistics of vLLM, Hugging Face Hub and MLflow, and of other
+# tools that follow DO_NOT_TRACK. MLflow needs its own variable, as it accepts
+# only DO_NOT_TRACK=true. Users can unset these to opt in. Set before the
+# build steps, so that the build sends none either.
 ENV VLLM_NO_USAGE_STATS=1
 ENV HF_HUB_DISABLE_TELEMETRY=1
 ENV MLFLOW_DISABLE_TELEMETRY=true
@@ -413,12 +415,9 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
   #
   set -eu; \
   #
-  # With PyTorch's ROCm wheels, Triton is the triton-rocm package. It has the
-  # same triton module as the CUDA triton package, but another name, so a
-  # requirement for triton, e.g. from vLLM's xgrammar, would install the CUDA
-  # triton from PyPI over it. Install a stub package named triton with the
-  # same version, which only requires triton-rocm, so that such requirements
-  # are already met. The stub contains no files of the triton module.
+  # PyTorch's ROCm wheels install Triton as triton-rocm, so a requirement for
+  # triton, e.g. from vLLM's xgrammar, would install CUDA Triton over it.
+  # Install an empty triton package that only requires triton-rocm.
   rocm_triton="$(pip show triton-rocm 2>/dev/null | awk '/^Version:/{print $2}')"; \
   if [ -n "$rocm_triton" ] && ! pip show triton >/dev/null 2>&1; then \
     mkdir /tmp/triton-stub; \
@@ -439,6 +438,9 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
   pip install /wheels/xformers/*.whl; \
   pip install /wheels/apex/*.whl; \
   #
+  # Install the transformers and mistral_common versions that vLLM's ROCm tests use
+  #
+  cat /wheels/vllm/constraints.txt >> /tmp/constraints.txt; \
   pip install /wheels/vllm/*.whl; \
   # Install vLLM audio libraries
   pip install vllm[audio]==${VLLM_VERSION}; \
@@ -457,10 +459,10 @@ ARG FULL_PIP_PACKAGES
 # reruns this step and the checks after it.
 RUN set -eu; \
     #
-    # Pin the PyTorch packages and our own builds (+lumi.aif) as constraints and
-    # requirements, so that the extra packages can't break their dependencies,
-    # such as vLLM's exact pins.
-    pins="$(pip list --format=freeze | grep -E -i '^(torch|torchvision|torchaudio|triton([-_]rocm)?)==|\+lumi\.aif')"; \
+    # Pin the PyTorch packages, transformers, mistral_common and our own builds
+    # (+lumi.aif) as constraints and requirements, so that the extra packages
+    # can't break their dependencies, such as vLLM's exact pins.
+    pins="$(pip list --format=freeze | grep -E -i '^(torch|torchvision|torchaudio|triton([-_]rocm)?|transformers|mistral[-_]common)==|\+lumi\.aif')"; \
     echo "$pins" > /tmp/constraints.txt; \
     cat /tmp/constraints.txt; \
     export PIP_CONSTRAINT=/tmp/constraints.txt; \
