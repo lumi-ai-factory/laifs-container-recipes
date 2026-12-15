@@ -442,7 +442,7 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
   rm /tmp/constraints.txt; \
   #
   # Check that the compiled extensions load
-  python -c "import flash_attn_2_cuda, vllm._C_stable_libtorch, vllm.third_party.triton_kernels.target_info"; \
+  python -c "import torch, flash_attn_2_cuda, vllm._C_stable_libtorch, vllm.third_party.triton_kernels.target_info"; \
   #
   # Save the installed versions. Later installs use them as constraints, so
   # that they can't change any package installed here.
