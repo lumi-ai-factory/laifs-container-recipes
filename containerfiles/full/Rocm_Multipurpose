@@ -5,10 +5,15 @@ ARG BASE_IMAGE_TAG
 # - base: Ubuntu packages and the ROCm version file, shared by all stages
 # - builder: build tools and settings for compiling the packages
 # - each individual stage builds the wheel of one package into /wheels
-# - the final stage installs the Python packages and the built wheels on base
+# - vllm-runtime: vLLM and flash-attention with their dependencies on base,
+#   usable as an image of its own, tagged by build-images as
+#   <image name>-vllm-runtime:<tag>
+# - the final stage installs the other built wheels and Python packages on
+#   vllm-runtime, without changing the versions it installed
+#   (/opt/venv/vllm-constraints.txt)
 #
 # Each package stage only declares the ARGs of its own package, so changing
-# e.g. the vLLM commit only rebuilds the vllm stage and the final install.
+# e.g. the vLLM commit only rebuilds the vllm stage and the stages after it.
 # The build stages and their settings are not part of the final image.
 
 #
@@ -387,9 +392,10 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
 #   rm -rf ${SRC_DIR}/llmcompressor;
 
 #
-# Final image: the Python packages and the built wheels on top of base
+# vLLM and flash-attention on top of base. Installed first, so that vLLM's
+# pinned dependencies decide the versions of shared packages.
 #
-FROM base
+FROM base AS vllm-runtime
 
 # Disable usage statistics of vLLM, Hugging Face Hub and MLflow, and of other
 # tools that follow DO_NOT_TRACK. MLflow needs its own variable, as it accepts
@@ -402,16 +408,8 @@ ENV DO_NOT_TRACK=1
 
 ARG VLLM_VERSION
 
-# Install the built wheels first, in the same order as they used to be
-# built, so that their dependencies, vLLM's pinned ones in particular, decide
-# the versions of shared packages.
 RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-attention \
-    --mount=type=bind,from=causal-conv1d,source=/wheels,target=/wheels/causal-conv1d \
-    --mount=type=bind,from=xformers,source=/wheels,target=/wheels/xformers \
-    --mount=type=bind,from=apex,source=/wheels,target=/wheels/apex \
     --mount=type=bind,from=vllm,source=/wheels,target=/wheels/vllm \
-    --mount=type=bind,from=deepspeed,source=/wheels,target=/wheels/deepspeed \
-    --mount=type=bind,from=megatron-lm,source=/wheels,target=/wheels/megatron-lm \
   #
   set -eu; \
   #
@@ -434,9 +432,6 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
   export PIP_CONSTRAINT=/tmp/constraints.txt; \
   #
   pip install /wheels/flash-attention/*.whl; \
-  pip install /wheels/causal-conv1d/*.whl; \
-  pip install /wheels/xformers/*.whl; \
-  pip install /wheels/apex/*.whl; \
   #
   # Install the transformers and mistral_common versions that vLLM's ROCm tests use
   #
@@ -444,10 +439,37 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
   pip install /wheels/vllm/*.whl; \
   # Install vLLM audio libraries
   pip install vllm[audio]==${VLLM_VERSION}; \
+  rm /tmp/constraints.txt; \
   #
-  pip install /wheels/deepspeed/*.whl; \
+  # Check that the compiled extensions load
+  python -c "import flash_attn_2_cuda, vllm._C_stable_libtorch, vllm.third_party.triton_kernels.target_info"; \
   #
-  pip install /wheels/megatron-lm/*.whl; \
+  # Save the installed versions. Later installs use them as constraints, so
+  # that they can't change any package installed here.
+  pip list --format=freeze > /opt/venv/vllm-constraints.txt
+
+#
+# Final image: the other built wheels and the Python packages on top of
+# vllm-runtime
+#
+FROM vllm-runtime
+
+RUN --mount=type=bind,from=causal-conv1d,source=/wheels,target=/wheels/causal-conv1d \
+    --mount=type=bind,from=xformers,source=/wheels,target=/wheels/xformers \
+    --mount=type=bind,from=apex,source=/wheels,target=/wheels/apex \
+    --mount=type=bind,from=deepspeed,source=/wheels,target=/wheels/deepspeed \
+    --mount=type=bind,from=megatron-lm,source=/wheels,target=/wheels/megatron-lm \
+  #
+  set -eu; \
+  export PIP_CONSTRAINT=/opt/venv/vllm-constraints.txt; \
+  #
+  pip install \
+    /wheels/causal-conv1d/*.whl \
+    /wheels/xformers/*.whl \
+    /wheels/apex/*.whl \
+    /wheels/deepspeed/*.whl \
+    /wheels/megatron-lm/*.whl; \
+  #
   # Fix python -c "from megatron.core.datasets.utils import compile_helpers; compile_helpers()"
   DIR=/opt/venv/lib/python3.12/site-packages/megatron/core/datasets; \
   printf 'all:\n\t@ls helpers_cpp*.so >/dev/null 2>&1 || { echo "helpers_cpp .so missing" >&2; exit 1; }\n' > "$DIR/Makefile";
@@ -459,15 +481,12 @@ ARG FULL_PIP_PACKAGES
 # reruns this step and the checks after it.
 RUN set -eu; \
     #
-    # Pin the PyTorch packages, transformers, mistral_common and our own builds
-    # (+lumi.aif) as constraints and requirements, so that the extra packages
-    # can't break their dependencies, such as vLLM's exact pins.
-    pins="$(pip list --format=freeze | grep -E -i '^(torch|torchvision|torchaudio|triton([-_]rocm)?|transformers|mistral[-_]common)==|\+lumi\.aif')"; \
-    echo "$pins" > /tmp/constraints.txt; \
-    cat /tmp/constraints.txt; \
+    # Constrain all installed packages to their versions, so that the extra
+    # packages can only add packages, not change them
+    pip list --format=freeze > /tmp/constraints.txt; \
     export PIP_CONSTRAINT=/tmp/constraints.txt; \
     #
-    pip install $pins ${BUILD_PIP_PACKAGES} ${FULL_PIP_PACKAGES}; \
+    pip install ${BUILD_PIP_PACKAGES} ${FULL_PIP_PACKAGES}; \
     #
     # Remove bitsandbytes' CUDA libraries (about 115 MB), unusable without CUDA.
     # On ROCm it loads its ROCm library, e.g. libbitsandbytes_rocm72.so.
