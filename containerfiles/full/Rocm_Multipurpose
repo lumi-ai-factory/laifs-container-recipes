@@ -5,15 +5,14 @@ ARG BASE_IMAGE_TAG
 # - base: Ubuntu packages and the ROCm version file, shared by all stages
 # - builder: build tools and settings for compiling the packages
 # - each individual stage builds the wheel of one package into /wheels
-# - vllm-runtime: vLLM and flash-attention with their dependencies on base,
-#   usable as an image of its own, tagged by build-images as
-#   <image name>-vllm-runtime:<tag>
-# - the final stage installs the other built wheels and Python packages on
-#   vllm-runtime, without changing the versions it installed
-#   (/opt/venv/vllm-constraints.txt)
+# - vllm: vLLM and flash-attention with their dependencies on base, usable as
+#   an image of its own, tagged by build-images as <image name>-vllm:<tag>
+# - full, the final stage, installs the other built wheels and Python packages
+#   on vllm, without upgrading the packages it installed
 #
 # Each package stage only declares the ARGs of its own package, so changing
-# e.g. the vLLM commit only rebuilds the vllm stage and the stages after it.
+# e.g. the vLLM commit only rebuilds the vllm-build stage and the stages after
+# it.
 # The build stages and their settings are not part of the final image.
 
 #
@@ -225,7 +224,7 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
 #
 # Build vLLM
 #
-FROM builder AS vllm
+FROM builder AS vllm-build
 
 ARG VLLM_COMMIT
 ARG VLLM_REPO
@@ -395,7 +394,7 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
 # vLLM and flash-attention on top of base. Installed first, so that vLLM's
 # pinned dependencies decide the versions of shared packages.
 #
-FROM base AS vllm-runtime
+FROM base AS vllm
 
 # Disable usage statistics of vLLM, Hugging Face Hub and MLflow, and of other
 # tools that follow DO_NOT_TRACK. MLflow needs its own variable, as it accepts
@@ -409,7 +408,7 @@ ENV DO_NOT_TRACK=1
 ARG VLLM_VERSION
 
 RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-attention \
-    --mount=type=bind,from=vllm,source=/wheels,target=/wheels/vllm \
+    --mount=type=bind,from=vllm-build,source=/wheels,target=/wheels/vllm \
   #
   set -eu; \
   #
@@ -449,10 +448,9 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
   pip list --format=freeze > /opt/venv/vllm-constraints.txt
 
 #
-# Final image: the other built wheels and the Python packages on top of
-# vllm-runtime
+# Final image: the other built wheels and the Python packages on top of vllm
 #
-FROM vllm-runtime
+FROM vllm AS full
 
 RUN --mount=type=bind,from=causal-conv1d,source=/wheels,target=/wheels/causal-conv1d \
     --mount=type=bind,from=xformers,source=/wheels,target=/wheels/xformers \
