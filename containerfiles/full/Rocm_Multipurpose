@@ -409,8 +409,13 @@ ARG VLLM_VERSION
 
 RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-attention \
     --mount=type=bind,from=vllm-build,source=/wheels,target=/wheels/vllm \
+    --mount=type=cache,id=full-pip,target=/root/.cache/pip \
     #
     set -eu; \
+    #
+    # Use the pip cache mount. Any value of PIP_NO_CACHE_DIR, set in the rocm
+    # image, turns pip's cache off, even 0 or false.
+    unset PIP_NO_CACHE_DIR; \
     #
     # PyTorch's ROCm wheels install Triton as triton-rocm, so a requirement for
     # triton, e.g. from vLLM's xgrammar, would install CUDA Triton over it.
@@ -457,8 +462,10 @@ RUN --mount=type=bind,from=causal-conv1d,source=/wheels,target=/wheels/causal-co
     --mount=type=bind,from=apex,source=/wheels,target=/wheels/apex \
     --mount=type=bind,from=deepspeed,source=/wheels,target=/wheels/deepspeed \
     --mount=type=bind,from=megatron-lm,source=/wheels,target=/wheels/megatron-lm \
+    --mount=type=cache,id=full-pip,target=/root/.cache/pip \
     #
     set -eu; \
+    unset PIP_NO_CACHE_DIR; \
     export PIP_CONSTRAINT=/opt/venv/vllm-constraints.txt; \
     #
     pip install \
@@ -477,7 +484,10 @@ ARG FULL_PIP_PACKAGES
 
 # Install the extra Python packages last. Changing their list then only
 # reruns this step and the checks after it.
-RUN set -eu; \
+RUN --mount=type=cache,id=full-pip,target=/root/.cache/pip \
+    #
+    set -eu; \
+    unset PIP_NO_CACHE_DIR; \
     #
     # Don't let the extra packages upgrade installed packages. Downgrades are
     # allowed, as otherwise pip can pick an old release, e.g. mlflow 1.26.
