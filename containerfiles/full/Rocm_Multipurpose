@@ -479,12 +479,19 @@ ARG FULL_PIP_PACKAGES
 # reruns this step and the checks after it.
 RUN set -eu; \
     #
-    # Constrain all installed packages to their versions, so that the extra
-    # packages can only add packages, not change them
-    pip list --format=freeze > /tmp/constraints.txt; \
+    # Don't let the extra packages upgrade installed packages. Downgrades are
+    # allowed, as otherwise pip can pick an old release, e.g. mlflow 1.26.
+    # Local versions (+) can only be pinned exactly.
+    pip list --format=freeze | sed '/+/!s/==/<=/' > /tmp/constraints.txt; \
+    #
+    # Pin the PyTorch packages, transformers, mistral_common and our own builds
+    # (+lumi.aif) exactly, also as requirements, so that pip keeps meeting
+    # their dependencies, such as vLLM's.
+    pins="$(pip list --format=freeze | grep -E -i '^(torch|torchvision|torchaudio|triton([-_]rocm)?|transformers|mistral[-_]common)==|\+lumi\.aif')"; \
+    echo "$pins" >> /tmp/constraints.txt; \
     export PIP_CONSTRAINT=/tmp/constraints.txt; \
     #
-    pip install ${BUILD_PIP_PACKAGES} ${FULL_PIP_PACKAGES}; \
+    pip install $pins ${BUILD_PIP_PACKAGES} ${FULL_PIP_PACKAGES}; \
     #
     # Remove bitsandbytes' CUDA libraries (about 115 MB), unusable without CUDA.
     # On ROCm it loads its ROCm library, e.g. libbitsandbytes_rocm72.so.
