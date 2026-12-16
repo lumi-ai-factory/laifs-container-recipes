@@ -14,4 +14,7 @@ RUN set -ue; \
     . ${VENV_PATH}/bin/activate; \
     pip install ${VENV_PIP_PACKAGES};
 
+# The venv's Python first, also for the SBOM's Python packages
+ENV PATH="${VENV_PATH}/bin:$PATH"
+
 CMD ["/bin/bash"]
