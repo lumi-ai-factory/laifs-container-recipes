@@ -23,22 +23,22 @@ FROM $BASE_IMAGE:$BASE_IMAGE_TAG AS base
 ARG FULL_APT_PACKAGES
 
 RUN set -ue; \
-  #
-  # Recreate the ROCm version file if it's missing: the ROCm multi-arch
-  # packages (7.14) don't ship it, unlike rocm-core in ROCm 7.2. apex and
-  # DeepSpeed read the ROCm version from it, and otherwise try to parse it
-  # from the PyTorch version string, which fails.
-  #
-  if [ ! -s /opt/rocm/.info/version ]; then \
-    mkdir -p /opt/rocm/.info; \
-    awk '/^#define ROCM_VERSION_(MAJOR|MINOR|PATCH) /{v=v (v?".":"") $3} END{print v}' \
-      /opt/rocm/include/rocm-core/rocm_version.h > /opt/rocm/.info/version; \
-  fi; \
-  test -s /opt/rocm/.info/version; \
-  #
-  apt-get update && \
-  apt-get -y --no-install-recommends install ${FULL_APT_PACKAGES} && \
-  rm -rf /var/lib/apt/lists/*
+    #
+    # Recreate the ROCm version file if it's missing: the ROCm multi-arch
+    # packages (7.14) don't ship it, unlike rocm-core in ROCm 7.2. apex and
+    # DeepSpeed read the ROCm version from it, and otherwise try to parse it
+    # from the PyTorch version string, which fails.
+    #
+    if [ ! -s /opt/rocm/.info/version ]; then \
+      mkdir -p /opt/rocm/.info; \
+      awk '/^#define ROCM_VERSION_(MAJOR|MINOR|PATCH) /{v=v (v?".":"") $3} END{print v}' \
+        /opt/rocm/include/rocm-core/rocm_version.h > /opt/rocm/.info/version; \
+    fi; \
+    test -s /opt/rocm/.info/version; \
+    #
+    apt-get update && \
+    apt-get -y --no-install-recommends install ${FULL_APT_PACKAGES} && \
+    rm -rf /var/lib/apt/lists/*
 
 #
 # Build environment shared by the package stages
@@ -77,19 +77,19 @@ ENV PYTORCH_NVCC="ccache /opt/rocm/bin/hipcc -Wno-deprecated-attributes -Wno-c++
 ENV SRC_DIR=/opt/src
 
 RUN set -ue; \
-  #
-  mkdir ${SRC_DIR} /wheels; \
-  #
-  # Some HIP builds detect the GPU with amdgpu-arch and complain that "system
-  # GPU detection was unsuccessful" when the build host has no GPU, even with
-  # the GPU architecture options set. Make amdgpu-arch report the target GPU
-  # architecture. This is only in the builder stages, not in the final image.
-  #
-  mv /opt/rocm/lib/llvm/bin/amdgpu-arch /opt/rocm/lib/llvm/bin/amdgpu-arch.really; \
-  printf "#!/bin/bash\necho ${GPU_ARCH}\n" > /opt/rocm/lib/llvm/bin/amdgpu-arch; \
-  chmod a+rx /opt/rocm/lib/llvm/bin/amdgpu-arch; \
-  #
-  pip install ${BUILD_PIP_PACKAGES}
+    #
+    mkdir ${SRC_DIR} /wheels; \
+    #
+    # Some HIP builds detect the GPU with amdgpu-arch and complain that "system
+    # GPU detection was unsuccessful" when the build host has no GPU, even with
+    # the GPU architecture options set. Make amdgpu-arch report the target GPU
+    # architecture. This is only in the builder stages, not in the final image.
+    #
+    mv /opt/rocm/lib/llvm/bin/amdgpu-arch /opt/rocm/lib/llvm/bin/amdgpu-arch.really; \
+    printf "#!/bin/bash\necho ${GPU_ARCH}\n" > /opt/rocm/lib/llvm/bin/amdgpu-arch; \
+    chmod a+rx /opt/rocm/lib/llvm/bin/amdgpu-arch; \
+    #
+    pip install ${BUILD_PIP_PACKAGES}
 
 #
 # Build Flash Attention
@@ -101,24 +101,24 @@ ARG FLASH_ATTENTION_REPO
 
 RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
-  #
-  set -ue; \
-  export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
-  #
-  git clone $FLASH_ATTENTION_REPO ${SRC_DIR}/flash-attention; \
-  cd ${SRC_DIR}/flash-attention; \
-  git checkout $FLASH_ATTENTION_COMMIT; \
-  #
-  export FLASH_ATTN_LOCAL_VERSION="lumi.aif.${GPU_ARCH}.${FLASH_ATTENTION_COMMIT}"; \
-  # Build from source, without looking for a prebuilt wheel ("TRUE" is the only
-  # value flash-attention accepts)
-  export FLASH_ATTENTION_FORCE_BUILD=TRUE; \
-  #
-  BUILD_TARGET=rocm GPU_ARCHS=$GPU_ARCH \
-    python -m pip wheel --no-build-isolation --no-deps -v -w /wheels .; \
-  test $(find /wheels -name '*.whl' | wc -l) = 1; \
-  #
-  cd .. && rm -rf ${SRC_DIR}/flash-attention
+    #
+    set -ue; \
+    export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
+    #
+    git clone $FLASH_ATTENTION_REPO ${SRC_DIR}/flash-attention; \
+    cd ${SRC_DIR}/flash-attention; \
+    git checkout $FLASH_ATTENTION_COMMIT; \
+    #
+    export FLASH_ATTN_LOCAL_VERSION="lumi.aif.${GPU_ARCH}.${FLASH_ATTENTION_COMMIT}"; \
+    # Build from source, without looking for a prebuilt wheel ("TRUE" is the only
+    # value flash-attention accepts)
+    export FLASH_ATTENTION_FORCE_BUILD=TRUE; \
+    #
+    BUILD_TARGET=rocm GPU_ARCHS=$GPU_ARCH \
+      python -m pip wheel --no-build-isolation --no-deps -v -w /wheels .; \
+    test $(find /wheels -name '*.whl' | wc -l) = 1; \
+    #
+    cd .. && rm -rf ${SRC_DIR}/flash-attention
 
 #
 # Build causal-conv1d
@@ -130,25 +130,25 @@ ARG CAUSAL_CONV1D_REPO
 
 RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
-  #
-  set -ue; \
-  export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
-  #
-  git clone $CAUSAL_CONV1D_REPO ${SRC_DIR}/causal-conv1d; \
-  cd ${SRC_DIR}/causal-conv1d; \
-  git checkout $CAUSAL_CONV1D_COMMIT; \
-  #
-  export PYTORCH_ROCM_ARCH_OVERRIDE="${GPU_ARCH}"; \
-  export HIP_ARCHITECTURES="${GPU_ARCH}"; \
-  export CAUSAL_CONV1D_LOCAL_VERSION="lumi.aif.${GPU_ARCH}.${CAUSAL_CONV1D_COMMIT}"; \
-  # Build from source, without looking for a prebuilt wheel ("TRUE" is the only
-  # value causal-conv1d accepts)
-  export CAUSAL_CONV1D_FORCE_BUILD=TRUE; \
-  #
-  pip wheel --no-deps --no-build-isolation -v -w /wheels .; \
-  test $(find /wheels -name '*.whl' | wc -l) = 1; \
-  #
-  cd .. && rm -rf ${SRC_DIR}/causal-conv1d
+    #
+    set -ue; \
+    export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
+    #
+    git clone $CAUSAL_CONV1D_REPO ${SRC_DIR}/causal-conv1d; \
+    cd ${SRC_DIR}/causal-conv1d; \
+    git checkout $CAUSAL_CONV1D_COMMIT; \
+    #
+    export PYTORCH_ROCM_ARCH_OVERRIDE="${GPU_ARCH}"; \
+    export HIP_ARCHITECTURES="${GPU_ARCH}"; \
+    export CAUSAL_CONV1D_LOCAL_VERSION="lumi.aif.${GPU_ARCH}.${CAUSAL_CONV1D_COMMIT}"; \
+    # Build from source, without looking for a prebuilt wheel ("TRUE" is the only
+    # value causal-conv1d accepts)
+    export CAUSAL_CONV1D_FORCE_BUILD=TRUE; \
+    #
+    pip wheel --no-deps --no-build-isolation -v -w /wheels .; \
+    test $(find /wheels -name '*.whl' | wc -l) = 1; \
+    #
+    cd .. && rm -rf ${SRC_DIR}/causal-conv1d
 
 #
 # Build xFormers
@@ -160,26 +160,26 @@ ARG XFORMERS_REPO
 
 RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
-  #
-  set -ue; \
-  export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
-  #
-  git clone $XFORMERS_REPO ${SRC_DIR}/xformers; \
-  cd ${SRC_DIR}/xformers; \
-  git checkout $XFORMERS_COMMIT; \
-  git submodule update --init --recursive; \
-  #
-  export XFORMERS_CK_FLASH_ATTN=1; \
-  export HIP_ARCHITECTURES="${GPU_ARCH}"; \
-  #
-  # BUILD_VERSION replaces the version xformers would otherwise build from
-  # version.txt and a +<commit>.d<date> suffix.
-  export BUILD_VERSION="$(cat version.txt)+lumi.aif.${GPU_ARCH}.${XFORMERS_COMMIT}"; \
-  #
-  pip wheel --no-deps --no-build-isolation -v -w /wheels .; \
-  test $(find /wheels -name '*.whl' | wc -l) = 1; \
-  #
-  cd .. && rm -rf ${SRC_DIR}/xformers
+    #
+    set -ue; \
+    export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
+    #
+    git clone $XFORMERS_REPO ${SRC_DIR}/xformers; \
+    cd ${SRC_DIR}/xformers; \
+    git checkout $XFORMERS_COMMIT; \
+    git submodule update --init --recursive; \
+    #
+    export XFORMERS_CK_FLASH_ATTN=1; \
+    export HIP_ARCHITECTURES="${GPU_ARCH}"; \
+    #
+    # BUILD_VERSION replaces the version xformers would otherwise build from
+    # version.txt and a +<commit>.d<date> suffix.
+    export BUILD_VERSION="$(cat version.txt)+lumi.aif.${GPU_ARCH}.${XFORMERS_COMMIT}"; \
+    #
+    pip wheel --no-deps --no-build-isolation -v -w /wheels .; \
+    test $(find /wheels -name '*.whl' | wc -l) = 1; \
+    #
+    cd .. && rm -rf ${SRC_DIR}/xformers
 
 #
 # Build Apex
@@ -191,35 +191,35 @@ ARG APEX_REPO
 
 RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
-  #
-  set -ue; \
-  export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
-  #
-  git clone "${APEX_REPO}" ${SRC_DIR}/apex; \
-  cd ${SRC_DIR}/apex; \
-  git checkout "${APEX_COMMIT}"; \
-  #
-  export PYTORCH_ROCM_ARCH="${GPU_ARCH}"; \
-  #
-  # Silence the most frequent harmless warnings: ignored hipError_t return
-  # values, loops the compiler can't unroll and the missing parentheses in
-  # "flag_vec4 = element_count & 3 == 0", a variable that is never used, in
-  # apex's HIP code (hipcc), the C++20 bit-field initializers in PyTorch 2.13
-  # headers (CFLAGS), and deprecated PyTorch APIs used by apex (both).
-  # CFLAGS replaces Python's default flags, so it repeats -DNDEBUG from them,
-  # which leaves out the assert() checks of the C++ code.
-  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-pass-failed -Wno-parentheses -Wno-deprecated-declarations"; \
-  export CFLAGS="-DNDEBUG -Wno-c++20-extensions -Wno-deprecated-declarations"; \
-  #
-  # Version the wheel as <apex version>+lumi.aif.<GPU arch>.<commit>.
-  # BUILD_VERSION replaces the version apex would read from version.txt.
-  export BUILD_VERSION="$(cat version.txt)+lumi.aif.${GPU_ARCH}.${APEX_COMMIT}"; \
-  #
-  APEX_BUILD_CPP_OPS=1 APEX_BUILD_CUDA_OPS=1 \
-    pip wheel --no-deps --no-build-isolation -v -w /wheels .; \
-  test $(find /wheels -name '*.whl' | wc -l) = 1; \
-  #
-  cd .. && rm -rf ${SRC_DIR}/apex
+    #
+    set -ue; \
+    export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
+    #
+    git clone "${APEX_REPO}" ${SRC_DIR}/apex; \
+    cd ${SRC_DIR}/apex; \
+    git checkout "${APEX_COMMIT}"; \
+    #
+    export PYTORCH_ROCM_ARCH="${GPU_ARCH}"; \
+    #
+    # Silence the most frequent harmless warnings: ignored hipError_t return
+    # values, loops the compiler can't unroll and the missing parentheses in
+    # "flag_vec4 = element_count & 3 == 0", a variable that is never used, in
+    # apex's HIP code (hipcc), the C++20 bit-field initializers in PyTorch 2.13
+    # headers (CFLAGS), and deprecated PyTorch APIs used by apex (both).
+    # CFLAGS replaces Python's default flags, so it repeats -DNDEBUG from them,
+    # which leaves out the assert() checks of the C++ code.
+    export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-pass-failed -Wno-parentheses -Wno-deprecated-declarations"; \
+    export CFLAGS="-DNDEBUG -Wno-c++20-extensions -Wno-deprecated-declarations"; \
+    #
+    # Version the wheel as <apex version>+lumi.aif.<GPU arch>.<commit>.
+    # BUILD_VERSION replaces the version apex would read from version.txt.
+    export BUILD_VERSION="$(cat version.txt)+lumi.aif.${GPU_ARCH}.${APEX_COMMIT}"; \
+    #
+    APEX_BUILD_CPP_OPS=1 APEX_BUILD_CUDA_OPS=1 \
+      pip wheel --no-deps --no-build-isolation -v -w /wheels .; \
+    test $(find /wheels -name '*.whl' | wc -l) = 1; \
+    #
+    cd .. && rm -rf ${SRC_DIR}/apex
 
 #
 # Build vLLM
@@ -232,39 +232,39 @@ ARG VLLM_VERSION
 
 RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
-  #
-  set -ue; \
-  export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
-  #
-  git clone ${VLLM_REPO} ${SRC_DIR}/vllm; \
-  cd ${SRC_DIR}/vllm; \
-  git fetch --tags; \
-  git checkout $VLLM_COMMIT; \
-  #
-  # Save the transformers and mistral_common versions of vLLM's ROCm tests for
-  # the final stage, as newer ones can break some models
-  grep -E '^(transformers|mistral-common)==' requirements/test/rocm.txt > /wheels/constraints.txt; \
-  test $(wc -l < /wheels/constraints.txt) = 2; \
-  #
-  export MAKEFLAGS="-j${MAX_JOBS}"; \
-  # revisit: which of the arch defs really makes a difference
-  # export AMDGPU_TARGETS=$GPU_ARCH; \
-  # export GPU_ARCHS=$GPU_ARCH; \
-  # export GPU_TARGETS=$GPU_ARCH; \
-  # export HIP_ARCHITECTURES=$GPU_ARCH; \
-  export VLLM_TARGET_DEVICE=rocm; \
-  export PYTORCH_ROCM_ARCH=$GPU_ARCH; \
-  export VLLM_VERSION_OVERRIDE=${VLLM_VERSION}+lumi.aif.${GPU_ARCH}.${VLLM_COMMIT}; \
-  #
-  # vLLM bundles triton_kernels (vllm/third_party/triton_kernels) from the
-  # ROCm Triton commit pinned in cmake/external_projects/triton_kernels.cmake.
-  # From v0.31.0 on, that is from the Triton 3.8 branch, which imports names
-  # that Triton 3.7.1 doesn't have, e.g. is_hip_gfx1250, and vLLM's MXFP4 MoE
-  # code (gpt-oss) needs its API. The final stage imports it as a check.
-  python setup.py bdist_wheel -v --dist-dir=/wheels; \
-  test $(find /wheels -name '*.whl' | wc -l) = 1; \
-  #
-  cd .. && rm -rf ${SRC_DIR}/vllm
+    #
+    set -ue; \
+    export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
+    #
+    git clone ${VLLM_REPO} ${SRC_DIR}/vllm; \
+    cd ${SRC_DIR}/vllm; \
+    git fetch --tags; \
+    git checkout $VLLM_COMMIT; \
+    #
+    # Save the transformers and mistral_common versions of vLLM's ROCm tests for
+    # the final stage, as newer ones can break some models
+    grep -E '^(transformers|mistral-common)==' requirements/test/rocm.txt > /wheels/constraints.txt; \
+    test $(wc -l < /wheels/constraints.txt) = 2; \
+    #
+    export MAKEFLAGS="-j${MAX_JOBS}"; \
+    # revisit: which of the arch defs really makes a difference
+    # export AMDGPU_TARGETS=$GPU_ARCH; \
+    # export GPU_ARCHS=$GPU_ARCH; \
+    # export GPU_TARGETS=$GPU_ARCH; \
+    # export HIP_ARCHITECTURES=$GPU_ARCH; \
+    export VLLM_TARGET_DEVICE=rocm; \
+    export PYTORCH_ROCM_ARCH=$GPU_ARCH; \
+    export VLLM_VERSION_OVERRIDE=${VLLM_VERSION}+lumi.aif.${GPU_ARCH}.${VLLM_COMMIT}; \
+    #
+    # vLLM bundles triton_kernels (vllm/third_party/triton_kernels) from the
+    # ROCm Triton commit pinned in cmake/external_projects/triton_kernels.cmake.
+    # From v0.31.0 on, that is from the Triton 3.8 branch, which imports names
+    # that Triton 3.7.1 doesn't have, e.g. is_hip_gfx1250, and vLLM's MXFP4 MoE
+    # code (gpt-oss) needs its API. The final stage imports it as a check.
+    python setup.py bdist_wheel -v --dist-dir=/wheels; \
+    test $(find /wheels -name '*.whl' | wc -l) = 1; \
+    #
+    cd .. && rm -rf ${SRC_DIR}/vllm
 
 #
 # Build DeepSpeed
@@ -274,59 +274,59 @@ FROM builder AS deepspeed
 ARG DEEPSPEED_VERSION
 
 RUN --mount=type=cache,id=full-ccache,target=/root/.cache/ccache \
-  #
-  set -ue; \
-  export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
-  #
-  src=${SRC_DIR}/deepspeed; \
-  mkdir -p $src; \
-  python -m pip download \
-    "deepspeed==${DEEPSPEED_VERSION}" \
-    --no-deps \
-    --no-binary=:all: \
-    -d "$src"; \
-  # Build in a fixed directory: pip would unpack the sdist into a random
-  # temporary directory, whose path ccache can't match between builds
-  tar -xzf "$src/deepspeed-${DEEPSPEED_VERSION}.tar.gz" -C "$src"; \
-  #
-  export PYTORCH_ROCM_ARCH=$GPU_ARCH; \
-  export DS_ACCELERATOR=cuda; \
-  export DS_BUILD_OPS=1; \
-  # DeepSpeed builds its ops without ninja by default, and then PyTorch runs
-  # hipcc directly instead of PYTORCH_NVCC, i.e. without ccache. Ninja also
-  # compiles in parallel (MAX_JOBS).
-  export DS_ENABLE_NINJA=1; \
-  #
-  # Some extensions need to be disabled
-  #
-  # https://github.com/deepspeedai/DeepSpeed/issues/7843#issuecomment-3896637925
-  #
-  export DS_BUILD_INFERENCE_CORE_OPS=0; \
-  export DS_BUILD_CUTLASS_OPS=0; \
-  export DS_BUILD_RAGGED_DEVICE_OPS=0; \
-  export DS_BUILD_RAGGED_OPS=0; \
-  # Since 0.19.8, FP Quantizer is built with any Triton version, and its
-  # kernels don't compile with hipcc (declaration shadows template parameter)
-  export DS_BUILD_FP_QUANTIZER=0; \
-  export DS_BUILD_STRING="+lumi.aif.${GPU_ARCH}.dsops"; \
-  #
-  # Silence harmless warnings of DeepSpeed's HIP (hipcc) and C++ (g++) code
-  # and the PyTorch and pybind11 headers, e.g. ignored return values, [=]
-  # capturing this, deprecated APIs, unused variables, #pragma unroll in g++.
-  # For g++ in CPPFLAGS, which setuptools adds to Python's default flags,
-  # unlike CFLAGS, which would replace them, e.g. -DNDEBUG.
-  export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-deprecated-this-capture -Wno-deprecated-declarations -Wno-pass-failed -Wno-ignored-attributes -Wno-comment"; \
-  export CPPFLAGS="-Wno-unused-result -Wno-deprecated -Wno-deprecated-declarations -Wno-unknown-pragmas -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare -Wno-attributes -Wno-interference-size"; \
-  #
-  python -m pip wheel \
-    "$src/deepspeed-${DEEPSPEED_VERSION}" \
-    --no-deps \
-    --no-build-isolation \
-    -v \
-    -w /wheels; \
-  test $(find /wheels -name '*.whl' | wc -l) = 1; \
-  #
-  rm -rf $src
+    #
+    set -ue; \
+    export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
+    #
+    src=${SRC_DIR}/deepspeed; \
+    mkdir -p $src; \
+    python -m pip download \
+      "deepspeed==${DEEPSPEED_VERSION}" \
+      --no-deps \
+      --no-binary=:all: \
+      -d "$src"; \
+    # Build in a fixed directory: pip would unpack the sdist into a random
+    # temporary directory, whose path ccache can't match between builds
+    tar -xzf "$src/deepspeed-${DEEPSPEED_VERSION}.tar.gz" -C "$src"; \
+    #
+    export PYTORCH_ROCM_ARCH=$GPU_ARCH; \
+    export DS_ACCELERATOR=cuda; \
+    export DS_BUILD_OPS=1; \
+    # DeepSpeed builds its ops without ninja by default, and then PyTorch runs
+    # hipcc directly instead of PYTORCH_NVCC, i.e. without ccache. Ninja also
+    # compiles in parallel (MAX_JOBS).
+    export DS_ENABLE_NINJA=1; \
+    #
+    # Some extensions need to be disabled
+    #
+    # https://github.com/deepspeedai/DeepSpeed/issues/7843#issuecomment-3896637925
+    #
+    export DS_BUILD_INFERENCE_CORE_OPS=0; \
+    export DS_BUILD_CUTLASS_OPS=0; \
+    export DS_BUILD_RAGGED_DEVICE_OPS=0; \
+    export DS_BUILD_RAGGED_OPS=0; \
+    # Since 0.19.8, FP Quantizer is built with any Triton version, and its
+    # kernels don't compile with hipcc (declaration shadows template parameter)
+    export DS_BUILD_FP_QUANTIZER=0; \
+    export DS_BUILD_STRING="+lumi.aif.${GPU_ARCH}.dsops"; \
+    #
+    # Silence harmless warnings of DeepSpeed's HIP (hipcc) and C++ (g++) code
+    # and the PyTorch and pybind11 headers, e.g. ignored return values, [=]
+    # capturing this, deprecated APIs, unused variables, #pragma unroll in g++.
+    # For g++ in CPPFLAGS, which setuptools adds to Python's default flags,
+    # unlike CFLAGS, which would replace them, e.g. -DNDEBUG.
+    export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-deprecated-this-capture -Wno-deprecated-declarations -Wno-pass-failed -Wno-ignored-attributes -Wno-comment"; \
+    export CPPFLAGS="-Wno-unused-result -Wno-deprecated -Wno-deprecated-declarations -Wno-unknown-pragmas -Wno-unused-variable -Wno-unused-but-set-variable -Wno-sign-compare -Wno-attributes -Wno-interference-size"; \
+    #
+    python -m pip wheel \
+      "$src/deepspeed-${DEEPSPEED_VERSION}" \
+      --no-deps \
+      --no-build-isolation \
+      -v \
+      -w /wheels; \
+    test $(find /wheels -name '*.whl' | wc -l) = 1; \
+    #
+    rm -rf $src
 
 #
 # Build Megatron LM (experimental for testing)
@@ -337,23 +337,23 @@ ARG MEGATRON_LM_REPO
 ARG MEGATRON_LM_COMMIT
 
 RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
-  #
-  set -ue; \
-  export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
-  #
-  git clone ${MEGATRON_LM_REPO} ${SRC_DIR}/megatronlm; \
-  cd ${SRC_DIR}/megatronlm; \
-  git checkout ${MEGATRON_LM_COMMIT}; \
-  #
-  # Version the wheel as <Megatron version>+lumi.aif.<commit>. NO_VCS_VERSION
-  # stops Megatron from appending +<git hash> during the build.
-  export NO_VCS_VERSION=1; \
-  sed -i "/^__version__ = /a __version__ += '+lumi.aif.${MEGATRON_LM_COMMIT}'" megatron/core/package_info.py; \
-  #
-  pip wheel --no-deps -w /wheels .; \
-  test $(find /wheels -name '*.whl' | wc -l) = 1; \
-  #
-  cd .. && rm -rf ${SRC_DIR}/megatronlm
+    #
+    set -ue; \
+    export MAX_JOBS="${MAX_JOBS:-$(nproc)}"; \
+    #
+    git clone ${MEGATRON_LM_REPO} ${SRC_DIR}/megatronlm; \
+    cd ${SRC_DIR}/megatronlm; \
+    git checkout ${MEGATRON_LM_COMMIT}; \
+    #
+    # Version the wheel as <Megatron version>+lumi.aif.<commit>. NO_VCS_VERSION
+    # stops Megatron from appending +<git hash> during the build.
+    export NO_VCS_VERSION=1; \
+    sed -i "/^__version__ = /a __version__ += '+lumi.aif.${MEGATRON_LM_COMMIT}'" megatron/core/package_info.py; \
+    #
+    pip wheel --no-deps -w /wheels .; \
+    test $(find /wheels -name '*.whl' | wc -l) = 1; \
+    #
+    cd .. && rm -rf ${SRC_DIR}/megatronlm
 
 #
 # Install llmcompressor
@@ -409,43 +409,43 @@ ARG VLLM_VERSION
 
 RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-attention \
     --mount=type=bind,from=vllm-build,source=/wheels,target=/wheels/vllm \
-  #
-  set -eu; \
-  #
-  # PyTorch's ROCm wheels install Triton as triton-rocm, so a requirement for
-  # triton, e.g. from vLLM's xgrammar, would install CUDA Triton over it.
-  # Install an empty triton package that only requires triton-rocm.
-  rocm_triton="$(pip show triton-rocm 2>/dev/null | awk '/^Version:/{print $2}')"; \
-  if [ -n "$rocm_triton" ] && ! pip show triton >/dev/null 2>&1; then \
-    mkdir /tmp/triton-stub; \
-    printf '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n\n[project]\nname = "triton"\nversion = "%s"\ndescription = "Stub that makes requirements for triton use triton-rocm"\ndependencies = ["triton-rocm==%s"]\n\n[tool.setuptools]\npackages = []\n' \
-      "$rocm_triton" "$rocm_triton" > /tmp/triton-stub/pyproject.toml; \
-    pip install /tmp/triton-stub; \
-    rm -rf /tmp/triton-stub; \
-  fi; \
-  #
-  # Keep the installed PyTorch packages: constrain them to their exact
-  # versions, so that a package needing other versions stops the install
-  # instead of replacing them, e.g. with CUDA builds from PyPI
-  pip list --format=freeze | grep -E -i '^(torch|torchvision|torchaudio|triton([-_]rocm)?)==' > /tmp/constraints.txt; \
-  export PIP_CONSTRAINT=/tmp/constraints.txt; \
-  #
-  pip install /wheels/flash-attention/*.whl; \
-  #
-  # Install the transformers and mistral_common versions that vLLM's ROCm tests use
-  #
-  cat /wheels/vllm/constraints.txt >> /tmp/constraints.txt; \
-  pip install /wheels/vllm/*.whl; \
-  # Install vLLM audio libraries
-  pip install vllm[audio]==${VLLM_VERSION}; \
-  rm /tmp/constraints.txt; \
-  #
-  # Check that the compiled extensions load
-  python -c "import torch, flash_attn_2_cuda, vllm._C_stable_libtorch, vllm.third_party.triton_kernels.target_info"; \
-  #
-  # Save the installed versions. Later installs use them as constraints, so
-  # that they can't change any package installed here.
-  pip list --format=freeze > /opt/venv/vllm-constraints.txt
+    #
+    set -eu; \
+    #
+    # PyTorch's ROCm wheels install Triton as triton-rocm, so a requirement for
+    # triton, e.g. from vLLM's xgrammar, would install CUDA Triton over it.
+    # Install an empty triton package that only requires triton-rocm.
+    rocm_triton="$(pip show triton-rocm 2>/dev/null | awk '/^Version:/{print $2}')"; \
+    if [ -n "$rocm_triton" ] && ! pip show triton >/dev/null 2>&1; then \
+      mkdir /tmp/triton-stub; \
+      printf '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n\n[project]\nname = "triton"\nversion = "%s"\ndescription = "Stub that makes requirements for triton use triton-rocm"\ndependencies = ["triton-rocm==%s"]\n\n[tool.setuptools]\npackages = []\n' \
+        "$rocm_triton" "$rocm_triton" > /tmp/triton-stub/pyproject.toml; \
+      pip install /tmp/triton-stub; \
+      rm -rf /tmp/triton-stub; \
+    fi; \
+    #
+    # Keep the installed PyTorch packages: constrain them to their exact
+    # versions, so that a package needing other versions stops the install
+    # instead of replacing them, e.g. with CUDA builds from PyPI
+    pip list --format=freeze | grep -E -i '^(torch|torchvision|torchaudio|triton([-_]rocm)?)==' > /tmp/constraints.txt; \
+    export PIP_CONSTRAINT=/tmp/constraints.txt; \
+    #
+    pip install /wheels/flash-attention/*.whl; \
+    #
+    # Install the transformers and mistral_common versions that vLLM's ROCm tests use
+    #
+    cat /wheels/vllm/constraints.txt >> /tmp/constraints.txt; \
+    pip install /wheels/vllm/*.whl; \
+    # Install vLLM audio libraries
+    pip install vllm[audio]==${VLLM_VERSION}; \
+    rm /tmp/constraints.txt; \
+    #
+    # Check that the compiled extensions load
+    python -c "import torch, flash_attn_2_cuda, vllm._C_stable_libtorch, vllm.third_party.triton_kernels.target_info"; \
+    #
+    # Save the installed versions. Later installs use them as constraints, so
+    # that they can't change any package installed here.
+    pip list --format=freeze > /opt/venv/vllm-constraints.txt
 
 #
 # Final image: the other built wheels and the Python packages on top of vllm
@@ -457,20 +457,20 @@ RUN --mount=type=bind,from=causal-conv1d,source=/wheels,target=/wheels/causal-co
     --mount=type=bind,from=apex,source=/wheels,target=/wheels/apex \
     --mount=type=bind,from=deepspeed,source=/wheels,target=/wheels/deepspeed \
     --mount=type=bind,from=megatron-lm,source=/wheels,target=/wheels/megatron-lm \
-  #
-  set -eu; \
-  export PIP_CONSTRAINT=/opt/venv/vllm-constraints.txt; \
-  #
-  pip install \
-    /wheels/causal-conv1d/*.whl \
-    /wheels/xformers/*.whl \
-    /wheels/apex/*.whl \
-    /wheels/deepspeed/*.whl \
-    /wheels/megatron-lm/*.whl; \
-  #
-  # Fix python -c "from megatron.core.datasets.utils import compile_helpers; compile_helpers()"
-  DIR=/opt/venv/lib/python3.12/site-packages/megatron/core/datasets; \
-  printf 'all:\n\t@ls helpers_cpp*.so >/dev/null 2>&1 || { echo "helpers_cpp .so missing" >&2; exit 1; }\n' > "$DIR/Makefile";
+    #
+    set -eu; \
+    export PIP_CONSTRAINT=/opt/venv/vllm-constraints.txt; \
+    #
+    pip install \
+      /wheels/causal-conv1d/*.whl \
+      /wheels/xformers/*.whl \
+      /wheels/apex/*.whl \
+      /wheels/deepspeed/*.whl \
+      /wheels/megatron-lm/*.whl; \
+    #
+    # Fix python -c "from megatron.core.datasets.utils import compile_helpers; compile_helpers()"
+    DIR=/opt/venv/lib/python3.12/site-packages/megatron/core/datasets; \
+    printf 'all:\n\t@ls helpers_cpp*.so >/dev/null 2>&1 || { echo "helpers_cpp .so missing" >&2; exit 1; }\n' > "$DIR/Makefile";
 
 ARG BUILD_PIP_PACKAGES
 ARG FULL_PIP_PACKAGES

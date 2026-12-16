@@ -6,6 +6,6 @@ FROM $BASE_IMAGE:$BASE_IMAGE_TAG
 ARG UBUNTU_APT_PACKAGES
 
 RUN set -ue; \
-  export DEBIAN_FRONTEND=noninteractive; \
-  apt-get update; \
-  apt-get -y --no-install-recommends install ${UBUNTU_APT_PACKAGES};
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get -y --no-install-recommends install ${UBUNTU_APT_PACKAGES};

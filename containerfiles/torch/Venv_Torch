@@ -10,16 +10,16 @@ ARG TORCHVISION_URL
 ARG TORCH_URL
 
 RUN set -ue; \
-  #
-  # Create new venv and install Pytorch
-  #
-  python3.12 -m venv /opt/venv; \
-  . /opt/venv/bin/activate; \
-  pip install $PYTORCH_TRITON_URL $TORCHAUDIO_URL $TORCHVISION_URL $TORCH_URL $FAKE_TRITON_URL patchelf /opt/rocm/share/amd_smi; \
-  pip cache purge; \
-  # Patch torch to prefer system rocm
-  patchelf --set-rpath '/opt/rocm/lib:/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH):$ORIGIN' \
-    /opt/venv/lib/python3.12/site-packages/torch/lib/libtorch_hip.so
+    #
+    # Create new venv and install Pytorch
+    #
+    python3.12 -m venv /opt/venv; \
+    . /opt/venv/bin/activate; \
+    pip install $PYTORCH_TRITON_URL $TORCHAUDIO_URL $TORCHVISION_URL $TORCH_URL $FAKE_TRITON_URL patchelf /opt/rocm/share/amd_smi; \
+    pip cache purge; \
+    # Patch torch to prefer system rocm
+    patchelf --set-rpath '/opt/rocm/lib:/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH):$ORIGIN' \
+      /opt/venv/lib/python3.12/site-packages/torch/lib/libtorch_hip.so
 
 ENV PATH="/opt/venv/bin:$PATH"
 ENV PYTHONPATH="/opt/venv/lib/python3.12/site-packages:$PYTHONPATH"
