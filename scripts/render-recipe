@@ -23,6 +23,12 @@ ARG_WITHOUT_VALUE = re.compile(
 )
 
 
+def fail(message):
+    """Stop rendering with an error, for checks in the templates
+    """
+    raise jinja2.TemplateRuntimeError(message)
+
+
 def render_template_with_vars(build_tag, template_file, data):
     """Render Jinja2 recipe template with values from YAML variables file
     """
@@ -34,6 +40,7 @@ def render_template_with_vars(build_tag, template_file, data):
     template_env = jinja2.Environment(
         loader=template_loader, undefined=jinja2.StrictUndefined
     )
+    template_env.globals["fail"] = fail
     template = template_env.get_template(template_file)
 
     return template.render(context)
@@ -128,7 +135,7 @@ def add_readme_content(build_tag, readme_template, recipe_content):
     rendered_readme = render_template_with_vars(
         build_tag=build_tag,
         template_file=readme_template,
-        data=yaml.load(recipe_content),
+        data=recipe_data,
     )
 
     release_id = recipe_data["release"]
