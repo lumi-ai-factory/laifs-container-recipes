@@ -1,11 +1,9 @@
-@@ BUILD_ARGS @@
-
 ARG BASE_IMAGE
 ARG BASE_IMAGE_TAG
 
 FROM $BASE_IMAGE:$BASE_IMAGE_TAG
 
-ARG TRANSFORMER_ENGINE_ARCH
+ARG TRANSFORMER_ENGINE_GPU_ARCH
 ARG TRANSFORMER_ENGINE_COMMIT
 ARG TRANSFORMER_ENGINE_REPO
 
@@ -14,39 +12,80 @@ ARG SRC_DIR="/opt/src"
 ENV NVTE_FRAMEWORK=pytorch
 
 RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
-  set -ue; \
-  #
-  export AOTRITON_TARGET_ARCH=${TRANSFORMER_ENGINE_ARCH}; \
-  #
-  export CMAKE_PREFIX_PATH=/opt/rocm; \
-  #
-  export GPU_ARCHS=${TRANSFORMER_ENGINE_ARCH}; \
-  export GPU_TARGETS=${TRANSFORMER_ENGINE_ARCH}; \
-  #
-  export NVTE_ROCM_ARCH=${TRANSFORMER_ENGINE_ARCH}; \
-  export NVTE_FUSED_ATTN=0; \
-  export NVTE_USE_ROCM=1; \
-  #
-  git clone ${TRANSFORMER_ENGINE_REPO} ${SRC_DIR}/transformer_engine; \
-  #
-  cd ${SRC_DIR}/transformer_engine; \
-  git checkout ${TRANSFORMER_ENGINE_COMMIT}; \
-  git submodule update --init --recursive; \
-  # --no-build-isolation needed for pytorch HIP support detection
-  pip install . -v --no-build-isolation; \
-  #
-  cd .. && rm -rf ${SRC_DIR}/transformer_engine
+    --mount=type=cache,id=plus-ccache,target=/root/.cache/ccache \
+    #
+    set -ue; \
+    #
+    # Cache compiler output in the plus-ccache cache mount, which persists
+    # between builds: CMake runs the compilers of TE's native library through
+    # ccache (*_COMPILER_LAUNCHER), and /usr/lib/ccache first in PATH runs g++
+    # of its PyTorch extension through it. The sources are in a fixed directory,
+    # so that ccache can match them between builds.
+    export CCACHE_DIR=/root/.cache/ccache CCACHE_MAXSIZE=5G; \
+    export CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_HIP_COMPILER_LAUNCHER=ccache; \
+    export PATH="/usr/lib/ccache:$PATH"; \
+    #
+    export AOTRITON_TARGET_ARCH=${TRANSFORMER_ENGINE_GPU_ARCH}; \
+    #
+    export CMAKE_PREFIX_PATH=/opt/rocm; \
+    #
+    export GPU_ARCHS=${TRANSFORMER_ENGINE_GPU_ARCH}; \
+    export GPU_TARGETS=${TRANSFORMER_ENGINE_GPU_ARCH}; \
+    #
+    export NVTE_ROCM_ARCH=${TRANSFORMER_ENGINE_GPU_ARCH}; \
+    export NVTE_FUSED_ATTN=0; \
+    export NVTE_USE_ROCM=1; \
+    #
+    git clone ${TRANSFORMER_ENGINE_REPO} ${SRC_DIR}/transformer_engine; \
+    #
+    cd ${SRC_DIR}/transformer_engine; \
+    git checkout ${TRANSFORMER_ENGINE_COMMIT}; \
+    git submodule update --init --recursive; \
+    #
+    # Version the wheel as <TE version>+lumi.aif.<GPU arch>.<commit>. Without
+    # NVTE_NO_LOCAL_VERSION, TE would append its own +<commit> to the version.
+    #
+    export NVTE_NO_LOCAL_VERSION=1; \
+    sed -i "1s/\$/+lumi.aif.${TRANSFORMER_ENGINE_GPU_ARCH}.${TRANSFORMER_ENGINE_COMMIT}/" build_tools/VERSION.txt; \
+    #
+    # Silence the most frequent harmless warnings: from clang++ in TE's CMake
+    # build of its native library (HIPFLAGS, CXXFLAGS), from g++ in its PyTorch
+    # extension (CFLAGS), and setuptools' notes about directories of C++/HIP
+    # sources that aren't Python packages (PYTHONWARNINGS). CFLAGS replaces
+    # Python's default flags, so it repeats -DNDEBUG from them, which leaves
+    # out the assert() checks of the C++ code.
+    export HIPFLAGS="-Wno-pass-failed -Wno-unused-value -Wno-c++20-extensions"; \
+    export CXXFLAGS="-Wno-pass-failed -Wno-unused-value -Wno-c++20-extensions"; \
+    export CFLAGS="-DNDEBUG -Wno-c++20-extensions -Wno-interference-size -Wno-reorder -Wno-unused-result"; \
+    export PYTHONWARNINGS="ignore:Package"; \
+    #
+    # --no-build-isolation needed for pytorch HIP support detection
+    pip wheel --no-deps --no-build-isolation -v -w ${SRC_DIR}/transformer_engine/dist .; \
+    wheel_path="$(find ${SRC_DIR}/transformer_engine/dist -mindepth 1 -maxdepth 1 -type f -name '*.whl')"; \
+    test $(echo $wheel_path | wc -w) = 1; \
+    #
+    cd .. && pip install $wheel_path; \
+    rm -rf ${SRC_DIR}/transformer_engine; \
+    ccache -s; \
+    #
+    # TE is built without its fused attention backends (NVTE_FUSED_ATTN=0), so
+    # its attention uses the flash-attn package of the full image, but only if
+    # the flash-attn version is in the range this TE version supports.
+    # Otherwise TE silently falls back to its slow unfused attention.
+    python -c "import transformer_engine.pytorch; \
+from transformer_engine.pytorch.attention.dot_product_attention.utils import FlashAttentionUtils as F; \
+assert F.is_installed and F.version_required <= F.version < F.max_version, \
+    f'flash-attn {F.version} not supported by TE (needs >= {F.version_required}, < {F.max_version})'; \
+print(f'TE uses flash-attn {F.version}')"
 
-RUN printf '#!/usr/bin/env bash\n\
-if [ "${SLURM_NNODES}" = 1 ] && [ -z "${SLURM_GPUS_ON_NODE}" ]; then\n\
-    export FI_HMEM_DISABLE_P2P=1\n\
-fi\n\
-if [ "${ROCR_USE_SLURM_LOCALID}" = 1 ] && [ -n "${SLURM_LOCALID}" ]; then\n\
-    export ROCR_VISIBLE_DEVICES="$SLURM_LOCALID"\n\
-fi\n\
-if [ "${MAP_HIP_TO_ROCR_VISIBLE_DEVICES}" = 1 ] && [ -n "${ROCR_VISIBLE_DEVICES}" ]; then\n\
-    export HIP_VISIBLE_DEVICES=`seq -s , 0 $(echo "${ROCR_VISIBLE_DEVICES%%,}" | awk -F, '\''{print NF-1}'\'')`\n\
-fi\n\
-exec "$@"\n' > /opt/oci-entrypoint.sh && chmod +x /opt/oci-entrypoint.sh
+ARG RAY_PIP_PACKAGES
 
-ENTRYPOINT ["/opt/oci-entrypoint.sh"]
+# Install Ray, keeping the versions of the packages of the full image: only
+# the packages Ray needs that aren't there yet are added
+RUN set -eu; \
+    #
+    pip list --format=freeze > /tmp/constraints.txt; \
+    PIP_CONSTRAINT=/tmp/constraints.txt pip install ${RAY_PIP_PACKAGES}; \
+    rm /tmp/constraints.txt; \
+    python -c "import ray; print('ray', ray.__version__)"; \
+    pip check || true

@@ -1,4 +1,5 @@
-@@ BUILD_ARGS @@
+ARG BASE_IMAGE
+ARG BASE_IMAGE_TAG
 
 ARG SRC_DIR="/opt/pytorch/src"
 ARG WHEEL_DIR="/opt/pytorch/wheels"
@@ -12,7 +13,7 @@ ARG SRC_DIR
 
 ARG TORCH_REPO
 ARG TORCH_VERSION
-ARG TORCH_PATCHES
+# ARG TORCH_PATCHES
 
 RUN git config --global advice.detachedHead false
 
@@ -21,43 +22,57 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     # Get PyTorch
     mkdir -p ${SRC_DIR}; \
     #
-    git clone --branch "v${TORCH_VERSION}" --depth 1 "${TORCH_REPO}" "${SRC_DIR}" && \
-    cd "${SRC_DIR}" && \
-    git submodule sync --recursive && \
-    git submodule update --init --recursive; \
+    git clone --branch "v${TORCH_VERSION}" --depth 1 "${TORCH_REPO}" "${SRC_DIR}"; \
+    cd "${SRC_DIR}"; \
+    git submodule sync --recursive; \
+    git submodule update --init --recursive --depth 1 --jobs $(nproc); \
     #
     # for PATCH_URL in ${TORCH_PATCHES}; do curl -s $PATCH_URL | git apply; done; \
     #
     git status
 
-ARG BASE_IMAGE
-ARG BASE_IMAGE_TAG
-
 FROM $BASE_IMAGE:$BASE_IMAGE_TAG
 
-ARG TORCH_APT_DEPENDENCIES
+ARG TORCH_APT_PACKAGES
 
 RUN set -ue; \
-  # Install OS dependencies
-  apt-get update && \
-  apt-get -y install --no-install-recommends ${TORCH_APT_DEPENDENCIES} && \
-  apt-get clean && \
-  rm -rf /var/lib/apt/lists/*
+    # Install OS dependencies
+    apt-get update && \
+    apt-get -y install --no-install-recommends ${TORCH_APT_PACKAGES} && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
 
-ARG TORCH_PIP_DEPENDENCIES \
-    TORCH_ROCM_VERSION \
-    PYTORCH_TRITON_VERSION
+ARG TORCH_ROCM_VERSION
+
+# Triton package name: triton-rocm on PyTorch's ROCm wheel index, triton on
+# AMD's multi-arch index
+ARG TRITON_PACKAGE
+ARG TRITON_PIP_URL
+ARG TRITON_VERSION
 
 RUN set -ue; \
-  # Install Python dependencies
-  python3.12 -m venv /opt/venv && \
-  . /opt/venv/bin/activate; \
-  #
-  pip install ${TORCH_PIP_DEPENDENCIES} && \
-  pip install \
-    triton-rocm==${PYTORCH_TRITON_VERSION} \
-    --index-url https://download.pytorch.org/whl/${TORCH_ROCM_VERSION}/ && \
-  pip install /opt/rocm/share/amd_smi
+    # Install Python dependencies
+    python3 -m venv /opt/venv; \
+    . /opt/venv/bin/activate; \
+    #
+    # The venv gets Ubuntu's bundled pip 24.0. Upgrade it and certifi past the
+    # eMudhra emSign CA incident (2026-10): older pip and certifi still trust
+    # the emSign root, whose intermediate CAs had insecure private keys.
+    pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"; \
+    pip install --upgrade pip "certifi>=2026.10.19"; \
+    #
+    pip install \
+      ${TRITON_PACKAGE}==${TRITON_VERSION} \
+      --index-url ${TRITON_PIP_URL}; \
+    pip install /opt/rocm/share/amd_smi; \
+    #
+    # Remove the binaries and libraries of Triton's NVIDIA backend (ptxas,
+    # CUPTI, about 200 MB), which only compile and profile for NVIDIA GPUs.
+    # Its Python code stays: Triton loads every backend listed in its package
+    # metadata, and fails to import if one is missing.
+    triton_dir="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/triton"; \
+    rm -rf "$triton_dir/backends/nvidia/bin" "$triton_dir/backends/nvidia/lib"; \
+    python -c "from triton.backends import backends; assert 'amd' in backends, sorted(backends)"
 
 ARG TORCH_GPU_ARCH
 ARG TORCH_VERSION
@@ -67,99 +82,100 @@ ENV PYTORCH_ROCM_ARCH=${TORCH_GPU_ARCH}
 ARG SRC_DIR
 ARG WHEEL_DIR
 
-RUN --mount=from=src,source=${SRC_DIR},target=${SRC_DIR},rw \
+RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
+    --mount=from=src,source=${SRC_DIR},target=${SRC_DIR},rw \
     --mount=type=cache,id=torch-ccache,target=/build/.cache/ccache \
-  #
-  set -ue; \
-  # Build PyTorch
-  export GPU_ARCH_TYPE=rocm; \
-  export ROCM_HOME=/opt/rocm; \
-  export DESIRED_CUDA=${TORCH_ROCM_VERSION}; \
-  #
-  export MAX_JOBS="$(nproc)"; \
-  #
-  export CC=gcc; \
-  export CXX=g++; \
-  # Pass the silent flag directly to PyTorch's CMake configuration engine
-  export CMAKE_C_FLAGS="-w"; \
-  export CMAKE_CXX_FLAGS="-w"; \
-  export CMAKE_HIP_FLAGS="-w"; \
-  # hipcc adds these flags to every compile it runs, whatever CMake passes
-  export HIPCC_COMPILE_FLAGS_APPEND="-w"; \
-  # Set ccache path
-  export CCACHE_DIR=/build/.cache/ccache CCACHE_MAXSIZE=5G; \
-  #
-  export USE_CUDA=0; \
-  export USE_XCCL=0; \
-  export USE_XPU=0; \
-  export USE_ROCM=1; \
-  # Composable Kernel Enforcements
-  export USE_ROCM_CK_SDPA=0; \
-  export USE_ROCM_CK_GEMM=0; \
-  #
-  # MPI disabled for PyTorch 2.11.0 to avoid memory corruption at torch library exit
-  export USE_MPI=0; \
-  export USE_C10D_MPI=0; \
-  export USE_SYSTEM_NCCL=1; \
-  export USE_STATIC_NCCL=0; \
-  # Flags on official build script
-  # https://github.com/pytorch/pytorch/blob/v2.11.0/.ci/manywheel/build_rocm.sh#L10
-  #
-  export BUILD_TEST=0; \
-  export INSTALL_TEST=0; \
-  #
-  export PYTORCH_BUILD_VERSION=${TORCH_VERSION}+${TORCH_ROCM_VERSION}_lumi_aif_$(date -u +'%Y%m%d%H%M%S'); \
-  export PYTORCH_BUILD_NUMBER=1; \
-  #
-  . /opt/venv/bin/activate && \
-  mkdir -p ${WHEEL_DIR} && \
-  cd ${SRC_DIR} && \
-  pip install -r requirements-build.txt && \
-  python tools/amd_build/build_amd.py && \
-  python -m pip wheel --no-build-isolation --no-deps -v -w ${WHEEL_DIR} .; \
-  #
-  wheel_path="$(find ${WHEEL_DIR}  -mindepth 1 -maxdepth 1 -type f -name '*.whl')" && \
-  test $(echo $wheel_path | wc -w) = 1 && \
-  cd .. && pip install $wheel_path; \
-  #
-  ccache -s; \
-  #
-  rm -rf ${WHEEL_DIR}
+    #
+    set -ue; \
+    # Build PyTorch
+    export GPU_ARCH_TYPE=rocm; \
+    export ROCM_HOME=/opt/rocm; \
+    export DESIRED_CUDA=${TORCH_ROCM_VERSION}; \
+    #
+    export MAX_JOBS="$(nproc)"; \
+    #
+    export CC=gcc; \
+    export CXX=g++; \
+    # Pass the silent flag directly to PyTorch's CMake configuration engine
+    export CMAKE_C_FLAGS="-w"; \
+    export CMAKE_CXX_FLAGS="-w"; \
+    export CMAKE_HIP_FLAGS="-w"; \
+    # hipcc adds these flags to every compile it runs, whatever CMake passes
+    export HIPCC_COMPILE_FLAGS_APPEND="-w"; \
+    # Set ccache path
+    export CCACHE_DIR=/build/.cache/ccache CCACHE_MAXSIZE=5G; \
+    #
+    export USE_CUDA=0; \
+    export USE_XCCL=0; \
+    export USE_XPU=0; \
+    export USE_ROCM=1; \
+    # Composable Kernel Enforcements
+    export USE_ROCM_CK_SDPA=0; \
+    export USE_ROCM_CK_GEMM=0; \
+    #
+    # MPI disabled for PyTorch 2.11.0 to avoid memory corruption at torch library exit
+    export USE_MPI=0; \
+    export USE_C10D_MPI=0; \
+    export USE_SYSTEM_NCCL=1; \
+    export USE_STATIC_NCCL=0; \
+    # Flags on official build script
+    # https://github.com/pytorch/pytorch/blob/v2.11.0/.ci/manywheel/build_rocm.sh#L10
+    #
+    export BUILD_TEST=0; \
+    export INSTALL_TEST=0; \
+    #
+    export PYTORCH_BUILD_VERSION=${TORCH_VERSION}+${TORCH_ROCM_VERSION}.lumi.aif.$(date -u +'%Y%m%d%H%M%S'); \
+    export PYTORCH_BUILD_NUMBER=1; \
+    #
+    # Separate commands, not an && list: set -e ignores a failure in an &&
+    # list unless it is the last command, and the layer would lack PyTorch
+    . /opt/venv/bin/activate; \
+    mkdir -p ${WHEEL_DIR}; \
+    cd ${SRC_DIR}; \
+    pip install -r requirements-build.txt; \
+    python tools/amd_build/build_amd.py; \
+    python -m pip wheel --no-build-isolation --no-deps -v -w ${WHEEL_DIR} .; \
+    #
+    # Exactly one wheel
+    wheel_path="$(find ${WHEEL_DIR} -mindepth 1 -maxdepth 1 -type f -name '*.whl')"; \
+    test "$(echo $wheel_path | wc -w)" = 1; \
+    cd ..; \
+    pip install $wheel_path; \
+    #
+    ccache -s; \
+    #
+    rm -rf ${WHEEL_DIR}
 
-ARG FAKE_TRITON_URL
+# ARG FAKE_TRITON_REPO
+# ARG FAKE_TRITON_COMMIT
+
+ARG TORCHAUDIO_PIP_URL
 ARG TORCHAUDIO_VERSION
+
+ARG TORCHCODEC_PIP_URL
+ARG TORCHCODEC_VERSION
+
+ARG TORCHVISION_PIP_URL
 ARG TORCHVISION_VERSION
 
 RUN set -e; \
-  . /opt/venv/bin/activate && \
-  #
-  pip install \
-    torchvision==${TORCHVISION_VERSION}+${TORCH_ROCM_VERSION} \
-    torchaudio==${TORCHAUDIO_VERSION}+${TORCH_ROCM_VERSION} \
-    --index-url https://download.pytorch.org/whl/${TORCH_ROCM_VERSION} && \
-  pip install ${FAKE_TRITON_URL} && \
-  python -c "import torch; print(torch.__version__)"; \
-  #
-  # Add SBOM
-  #
-  apt_json="$(dpkg-query -W -f='${Package}\t${Version}\n' | jq -R -s 'split("\n")[:-1] | map(split("\t") | {name: .[0], version: .[1]})')" && \
-  pip_json="$(pip list --format=json)" && \
-  jq -n \
-    --argjson apt "$apt_json" \
-    --argjson pip "$pip_json" \
-    '{apt: $apt, pip: $pip}' > /.sbom.json
+    . /opt/venv/bin/activate && \
+    #
+    pip install \
+      torchvision[device-${TORCH_GPU_ARCH}]==${TORCHVISION_VERSION} \
+      --index-url ${TORCHVISION_PIP_URL} && \
+    pip install \
+      torchaudio==${TORCHAUDIO_VERSION} \
+      --index-url ${TORCHAUDIO_PIP_URL} && \
+    pip install \
+      torchcodec==${TORCHCODEC_VERSION} \
+      --index-url=${TORCHCODEC_PIP_URL} && \
+    # pip install "git+${FAKE_TRITON_REPO}@${FAKE_TRITON_COMMIT}" && \
+    python -c "import torch; print(torch.__version__)"
 
 # force all RCCL streams to be high priority
 ENV TORCH_NCCL_HIGH_PRIORITY=1
 
 ENV VIRTUAL_ENV="/opt/venv"
 ENV PATH="/opt/venv/bin:$PATH"
-ENV PYTHONPATH="/opt/venv/lib/python3.12/site-packages:$PYTHONPATH"
-
-RUN printf '#!/usr/bin/env bash\n\
-if [ "${SLURM_NNODES}" = 1 ] && [ -z "${SLURM_GPUS_ON_NODE}" ]; then\n\
-    export FI_HMEM_DISABLE_P2P=1\n\
-fi\n\
-exec "$@"\n' > /opt/oci-entrypoint.sh && chmod +x /opt/oci-entrypoint.sh
-
-ENTRYPOINT ["/opt/oci-entrypoint.sh"]
+ENV PYTHONPATH="/opt/venv/lib/python3.12/site-packages"

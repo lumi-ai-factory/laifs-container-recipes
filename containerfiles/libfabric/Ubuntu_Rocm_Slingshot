@@ -1,10 +1,14 @@
-@@ BUILD_ARGS @@
+ARG BASE_IMAGE
+ARG BASE_IMAGE_TAG
 
 FROM $BASE_IMAGE:$BASE_IMAGE_TAG as base
-#
+
+ARG LIBFABRIC_EXTRA_APT_PACKAGES
+
 RUN set -ue; \
     #
-    # Install the Ubuntu packages and dependencies
+    # Install the build tools and libraries for libcxi and libfabric, which
+    # also bring their runtime libraries, and the user tools from the recipe
     #
     apt-get update && apt-get install -y \
         autoconf \
@@ -18,7 +22,7 @@ RUN set -ue; \
         libuv1-dev \
         libyaml-dev \
         pkg-config \
-        strace
+        ${LIBFABRIC_EXTRA_APT_PACKAGES}
 
 FROM base AS builder
 
@@ -33,11 +37,8 @@ RUN set -ue; \
     gem install --no-document fpm; \
     mkdir /debs;
 
-ARG XPMEM_CLONE_URL
-ARG XPMEM_GIT_COMMIT
-ARG XPMEM_KERNEL_BASE_SRC
-ARG XPMEM_KERNEL_GENERIC_SRC
-ARG XPMEM_KERNEL_ID
+ARG XPMEM_REPO
+ARG XPMEM_COMMIT
 ARG XPMEM_VERSION
 
 RUN set -ue; \
@@ -46,25 +47,23 @@ RUN set -ue; \
     #
     TMPROOT=$(mktemp -d); \
     #
-    XPMEM_KERNEL_PATH=${TMPROOT}/src/kernel/usr/src/${XPMEM_KERNEL_ID}; \
+    install -d "$TMPROOT/src" "$TMPROOT/usr"; \
     #
-    install -d "$TMPROOT/src" "$TMPROOT/src/kernel"  "$TMPROOT/usr"; \
-    cd "$TMPROOT/src"; \
-    wget -nv http://archive.ubuntu.com/ubuntu/pool/main/l/linux/${XPMEM_KERNEL_BASE_SRC}; \
-    wget -nv http://archive.ubuntu.com/ubuntu/pool/main/l/linux/${XPMEM_KERNEL_GENERIC_SRC}; \
-    dpkg-deb -x ${XPMEM_KERNEL_BASE_SRC} kernel/; \
-    dpkg-deb -x ${XPMEM_KERNEL_GENERIC_SRC} kernel/; \
-    #
-    git clone ${XPMEM_CLONE_URL} "$TMPROOT/src/xpmem"; \
+    git clone ${XPMEM_REPO} "$TMPROOT/src/xpmem"; \
     cd "$TMPROOT/src/xpmem"; \
-    git checkout "${XPMEM_GIT_COMMIT}"; \
+    git checkout "${XPMEM_COMMIT}"; \
     ./autogen.sh; \
-    ./configure --prefix=/usr --libdir /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH) --with-kerneldir=${XPMEM_KERNEL_PATH}; \
+    # Only the library and header are needed. The kernel module comes from
+    # the host, and a container can't load one built for another kernel.
+    ./configure \
+        --prefix=/usr \
+        --libdir /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH) \
+        --disable-kernel-module; \
     make -j "$(nproc)" DESTDIR="$TMPROOT" install; \
     #
     cd /debs; \
-    fpm -s dir -t deb -n xpmem -v "${XPMEM_VERSION}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include usr/lib; \
-    dpkg -i "xpmem_${XPMEM_VERSION}_amd64.deb";
+    fpm -s dir -t deb -n xpmem -v "${XPMEM_VERSION}-${XPMEM_COMMIT}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include usr/lib; \
+    dpkg -i "xpmem_${XPMEM_VERSION}-${XPMEM_COMMIT}_amd64.deb";
 
 ARG CASSINI_HEADERS_SOURCE
 ARG CASSINI_HEADERS_VERSION
@@ -86,8 +85,8 @@ RUN set -ue; \
     rm -rf "$TMPROOT"; \
     dpkg -i "shs-cassini-headers_${CASSINI_HEADERS_VERSION}_amd64.deb";
 
-ARG CXI_HEADERS_CLONE_URL
-ARG CXI_HEADERS_GIT_COMMIT
+ARG CXI_HEADERS_REPO
+ARG CXI_HEADERS_COMMIT
 ARG CXI_HEADERS_VERSION
 
 RUN set -ue; \
@@ -96,17 +95,17 @@ RUN set -ue; \
     #
     TMPROOT=$(mktemp -d); \
     install -d "$TMPROOT/src" "$TMPROOT/usr/include"; \
-    git clone "${CXI_HEADERS_CLONE_URL}" "$TMPROOT/src/shs-cxi-driver"; \
+    git clone "${CXI_HEADERS_REPO}" "$TMPROOT/src/shs-cxi-driver"; \
     cd "$TMPROOT/src/shs-cxi-driver"; \
-    git checkout "${CXI_HEADERS_GIT_COMMIT}"; \
+    git checkout "${CXI_HEADERS_COMMIT}"; \
     cp -r include/* "$TMPROOT/usr/include/"; \
     cd /debs; \
-    fpm -s dir -t deb -n shs-cxi-driver-dev -v ${CXI_HEADERS_VERSION} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include; \
+    fpm -s dir -t deb -n shs-cxi-driver-dev -v ${CXI_HEADERS_VERSION}-${CXI_HEADERS_COMMIT} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include; \
     rm -rf "$TMPROOT"; \
-    dpkg -i shs-cxi-driver-dev_${CXI_HEADERS_VERSION}_amd64.deb;
+    dpkg -i shs-cxi-driver-dev_${CXI_HEADERS_VERSION}-${CXI_HEADERS_COMMIT}_amd64.deb;
 
-ARG LIBCXI_CLONE_URL
-ARG LIBCXI_GIT_COMMIT
+ARG LIBCXI_REPO
+ARG LIBCXI_COMMIT
 ARG LIBCXI_VERSION
 
 RUN set -ue; \
@@ -115,19 +114,19 @@ RUN set -ue; \
     #
     TMPROOT=$(mktemp -d); \
     install -d "$TMPROOT/src" "$TMPROOT/usr"; \
-    git clone ${LIBCXI_CLONE_URL} "$TMPROOT/src/shs-libcxi"; \
+    git clone ${LIBCXI_REPO} "$TMPROOT/src/shs-libcxi"; \
     cd "$TMPROOT/src/shs-libcxi"; \
-    git checkout "${LIBCXI_GIT_COMMIT}"; \
+    git checkout "${LIBCXI_COMMIT}"; \
     ./autogen.sh; \
     ./configure --with-udevrulesdir=/usr/lib/udev/rules.d --prefix=/usr --libdir /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH) --with-rocm=/opt/rocm ; \
     make -j "$(nproc)" DESTDIR="$TMPROOT" install; \
     cd /debs; \
-    fpm -s dir -t deb -n libcxi -v ${LIBCXI_VERSION} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
+    fpm -s dir -t deb -n libcxi -v ${LIBCXI_VERSION}-${LIBCXI_COMMIT} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
     rm -rf "$TMPROOT"; \
-    dpkg -i libcxi_${LIBCXI_VERSION}_amd64.deb;
+    dpkg -i libcxi_${LIBCXI_VERSION}-${LIBCXI_COMMIT}_amd64.deb;
 
-ARG KDREG2_HEADERS_CLONE_URL
-ARG KDREG2_HEADERS_GIT_COMMIT
+ARG KDREG2_HEADERS_REPO
+ARG KDREG2_HEADERS_COMMIT
 ARG KDREG2_HEADERS_VERSION
 
 RUN set -ue; \
@@ -136,17 +135,17 @@ RUN set -ue; \
     #
     TMPROOT=$(mktemp -d); \
     install -d "$TMPROOT/src" "$TMPROOT/usr"; \
-    git clone ${KDREG2_HEADERS_CLONE_URL} "$TMPROOT/src/shs-kdreg2"; \
+    git clone ${KDREG2_HEADERS_REPO} "$TMPROOT/src/shs-kdreg2"; \
     cd "$TMPROOT/src/shs-kdreg2"; \
-    git checkout "${KDREG2_HEADERS_GIT_COMMIT}"; \
+    git checkout "${KDREG2_HEADERS_COMMIT}"; \
     install -Dm644 include/kdreg2.h "$TMPROOT/usr/include/linux/kdreg2.h"; \
     cd /debs; \
-    fpm -s dir -t deb -n shs-kdreg2-dev -v ${KDREG2_HEADERS_VERSION} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
+    fpm -s dir -t deb -n shs-kdreg2-dev -v ${KDREG2_HEADERS_VERSION}-${KDREG2_HEADERS_COMMIT} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
     rm -rf "$TMPROOT"; \
-    dpkg -i "shs-kdreg2-dev_${KDREG2_HEADERS_VERSION}_amd64.deb";
+    dpkg -i "shs-kdreg2-dev_${KDREG2_HEADERS_VERSION}-${KDREG2_HEADERS_COMMIT}_amd64.deb";
 
-ARG LIBFABRIC_CLONE_URL
-ARG LIBFABRIC_GIT_COMMIT
+ARG LIBFABRIC_REPO
+ARG LIBFABRIC_COMMIT
 ARG LIBFABRIC_VERSION
 
 RUN set -ue; \
@@ -155,9 +154,9 @@ RUN set -ue; \
     #
     TMPROOT=$(mktemp -d); \
     install -d "$TMPROOT/src" "$TMPROOT/usr"; \
-    git clone ${LIBFABRIC_CLONE_URL} "$TMPROOT/src/libfabric"; \
+    git clone ${LIBFABRIC_REPO} "$TMPROOT/src/libfabric"; \
     cd "$TMPROOT/src/libfabric"; \
-    git checkout "${LIBFABRIC_GIT_COMMIT}"; \
+    git checkout "${LIBFABRIC_COMMIT}"; \
     ./autogen.sh; \
     ./configure LDFLAGS=-Wl,--build-id --prefix=/usr \
         --enable-only \
@@ -174,9 +173,9 @@ RUN set -ue; \
         --libdir /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH); \
     make -j "$(nproc)" DESTDIR="$TMPROOT" install; \
     cd /debs; \
-    fpm -s dir -t deb -n libfabric -v ${LIBFABRIC_VERSION} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
+    fpm -s dir -t deb -n libfabric -v ${LIBFABRIC_VERSION}-${LIBFABRIC_COMMIT} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
     rm -rf "$TMPROOT"; \
-    dpkg -i libfabric_${LIBFABRIC_VERSION}_amd64.deb
+    dpkg -i libfabric_${LIBFABRIC_VERSION}-${LIBFABRIC_COMMIT}_amd64.deb
 
 FROM base as libfabric
 
@@ -186,22 +185,36 @@ RUN --mount=from=builder,source=/debs,target=/debs,ro \
     #
     dpkg -i /debs/*.deb; \
     ln -s /usr/lib/x86_64-linux-gnu/libcurl.so.4.8.0 /usr/lib64/libcurl.so.4; \
-    ldconfig; \
-    #
-    # Add SBOM
-    #
-    apt_json="$(dpkg-query -W -f='${Package}\t${Version}\n' | jq -R -s 'split("\n")[:-1] | map(split("\t") | {name: .[0], version: .[1]})')"; \
-    jq -n --argjson apt "$apt_json"  '{apt: $apt}' > /.sbom.json;
+    ldconfig
 
-RUN printf '#!/usr/bin/env bash\n\
-if [ "${SLURM_NNODES}" = 1 ] && [ -z "${SLURM_GPUS_ON_NODE}" ]; then\n\
-    export FI_HMEM_DISABLE_P2P=1\n\
-fi\n\
-exec "$@"\n' > /opt/oci-entrypoint.sh && chmod +x /opt/oci-entrypoint.sh
+# Entrypoint of this image and the images built on it, used by docker run and
+# singularity run (not exec). It sets the GPU environment from Slurm's:
+# - FI_HMEM_DISABLE_P2P=1 in a single-node job without GPUs from Slurm
+# - with ROCR_USE_SLURM_LOCALID=1, ROCR_VISIBLE_DEVICES=$SLURM_LOCALID
+# - with MAP_HIP_TO_ROCR_VISIBLE_DEVICES=1, HIP_VISIBLE_DEVICES numbers the
+#   GPUs of ROCR_VISIBLE_DEVICES from 0
+RUN set -eu; \
+    printf '%s\n' \
+      '#!/usr/bin/env bash' \
+      'if [ "${SLURM_NNODES}" = 1 ] && [ -z "${SLURM_GPUS_ON_NODE}" ]; then' \
+      '    export FI_HMEM_DISABLE_P2P=1' \
+      'fi' \
+      'if [ "${ROCR_USE_SLURM_LOCALID}" = 1 ] && [ -n "${SLURM_LOCALID}" ]; then' \
+      '    export ROCR_VISIBLE_DEVICES="$SLURM_LOCALID"' \
+      'fi' \
+      'if [ "${MAP_HIP_TO_ROCR_VISIBLE_DEVICES}" = 1 ] && [ -n "${ROCR_VISIBLE_DEVICES}" ]; then' \
+      '    export HIP_VISIBLE_DEVICES="$(seq -s , 0 "$(printf %s "${ROCR_VISIBLE_DEVICES%,}" | tr -cd , | wc -c)")"' \
+      'fi' \
+      'exec "$@"' \
+      > /opt/oci-entrypoint.sh; \
+    chmod +x /opt/oci-entrypoint.sh
 
 ENTRYPOINT ["/opt/oci-entrypoint.sh"]
 
-# Make default runscript compatible with OCI entrypoint.
-# This only needs to be set once in the container lineage, i.e.,
-# in the first Containerfile that includes an entrypoint.
+# Setting ENTRYPOINT clears the default command of the Ubuntu image
+CMD ["/bin/bash"]
+
+# singularity run passes arguments to the entrypoint as they are, like
+# docker run, instead of evaluating them in a shell, which would expand
+# e.g. $HOME and strip quotes in the user's command
 ENV SINGULARITY_NO_EVAL=1

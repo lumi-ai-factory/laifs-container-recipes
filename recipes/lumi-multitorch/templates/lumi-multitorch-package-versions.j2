@@ -1,0 +1,35 @@
+{#- Installed package versions of the supported lumi-multitorch variants, as
+    Markdown. Rendered by scripts/package-versions:
+
+    differ    true if only packages whose versions differ between the
+              releases are listed
+    variants  [{name, build_ids, managers: {manager: [{name, versions}]}}],
+              newest variant and release first; managers has only the
+              package managers with packages, and versions one version for
+              each build ID, - if the release doesn't have the package -#}
+# Package {{ "changes" if differ else "versions" }} in lumi-multitorch
+{% for variant in variants %}
+- **[{{ variant.name }}](#lumi-multitorch-{{ variant.name }})**:
+{%- for manager, packages in variant.managers.items() %}
+{{- "," if not loop.first }} {{ packages | length }} {{ manager }} package{{ "s" if packages | length != 1 }}
+{%- else %} no packages
+{%- endfor %}
+{%- endfor %}
+{% for variant in variants %}
+## lumi-multitorch-{{ variant.name }}
+{% for manager, packages in variant.managers.items() %}
+{#- GitHub needs the blank lines around the table inside <details> #}
+<details>
+<summary>{{ manager.capitalize() }} packages: {{ packages | length }}</summary>
+
+| Package | {{ variant.build_ids | join(" | ") }} |
+|---|{{ "---|" * variant.build_ids | length }}
+{%- for package in packages %}
+| `{{ package.name }}` | {{ package.versions | join(" | ") }} |
+{%- endfor %}
+
+</details>
+{% else %}
+No packages.
+{% endfor %}
+{%- endfor %}

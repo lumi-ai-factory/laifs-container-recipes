@@ -1,0 +1,15 @@
+{#- Test script of a lumi-multitorch build, included into the recipe template.
+    Uses these names defined in the recipe template: release_id and
+    image_build_name(). -#}
+#!/bin/bash
+#
+# Tests the full image on the test host, run in the build directory by an
+# account with SSH access to it, read access to the images and write access
+# to the build directory. See "Releasing" in recipes/lumi-multitorch/README.md.
+
+# pipefail: fail if the tests fail, not only if tee does
+set -euo pipefail
+
+PATH="$(realpath ../..)/scripts:$PATH"
+
+test-image {{image_build_name("full")}}.sif {{release_id}} | tee {{release_id ~ '-tests.md'}}

@@ -1,0 +1,60 @@
+#!/bin/bash
+#
+# Scan an image of a local build for known vulnerabilities and write the
+# report as Markdown: scan-image scans it, scan-summary merges the reports
+# and j2render renders the summary with a template.
+#
+# Usage: scripts/scan-report [-o output] [-t template] [image] [build dir]
+#
+#   image      image of the build, default full
+#   build dir  default the latest build under builds/ with the image's SBOM
+#   -o         output file, - for stdout; default <build>-scan.md next to
+#              the reports in tmp/scan/<build>/
+#   -t         template, default
+#              recipes/lumi-multitorch/templates/lumi-multitorch-scan-results.j2
+#
+# The reports, the summary (<image name>-scan.json) and the CycloneDX SBOM
+# stay in tmp/scan/<build>/. The report has a <SCAN-NOTES> line for notes
+# written by hand.
+
+set -euo pipefail
+
+repo_dir="$(realpath "$(dirname "$(realpath "$0")")/..")"
+
+usage() {
+    sed -n '/^# Usage/,/^# The reports/{/^# The reports/d; s/^# \{0,1\}//p}' "$0" >&2
+    exit 1
+}
+
+output=""
+template="$repo_dir/recipes/lumi-multitorch/templates/lumi-multitorch-scan-results.j2"
+while getopts "o:t:h" opt; do
+    case $opt in
+        o) output=$OPTARG ;;
+        t) template=$OPTARG ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+[[ $# -le 2 ]] || usage
+[[ -f $template ]] || { echo "Error: template $template not found" >&2; exit 1; }
+
+prefix=$("$repo_dir/scripts/scan-image" -q "$@")
+"$repo_dir/scripts/scan-summary" "$prefix"
+
+scan_dir=$(dirname "$prefix")
+[[ -n $output ]] || output="$scan_dir/$(basename "$scan_dir")-scan.md"
+
+# j2render finds templates relative to the current directory
+template=$(realpath --relative-to="$repo_dir" "$template")
+if [[ $output == - ]]; then
+    (cd "$repo_dir" && "$repo_dir/scripts/j2render" "$template" "$prefix-scan.json")
+else
+    # Write the report only once it's complete, so that a failed run doesn't
+    # leave a partial one
+    tmp_output="$output.tmp"
+    (cd "$repo_dir" && "$repo_dir/scripts/j2render" "$template" "$prefix-scan.json") > "$tmp_output" ||
+        { rm -f "$tmp_output"; exit 1; }
+    mv "$tmp_output" "$output"
+    echo "Report written to $output" >&2
+fi

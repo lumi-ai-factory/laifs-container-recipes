@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""Convert image SBOMs ({"apt": [...], "pip": [...]}) to CycloneDX 1.7 JSON
+for vulnerability scanners. Each package gets a purl:
+
+  apt  pkg:deb/ubuntu/<name>@<version>?distro=ubuntu-<release>[&upstream=<source>[@<source version>]]
+  pip  pkg:pypi/<name>@<public version>
+
+Ubuntu's advisories are by source package, e.g. openssl for libssl3t64, so
+the source goes in the purl for Grype and in aquasecurity:trivy:Src*
+properties for Trivy. It comes from the SBOM (scripts/list-packages) or, for
+older SBOMs, from Ubuntu's package indexes, cached in tmp/scan/cache/.
+
+Python versions lose their local label, e.g. +lumi.aif.gfx90a.b664ea0, which
+OSV would sort after the public version. The full version is in the property
+eu.lumi-ai-factory:build-version.
+
+Usage: sbom-to-cyclonedx [-d ubuntu-24.04] [-n] [-r release] [-o output] sbom.json ...
+       sbom-to-cyclonedx [-i registry/repository:tag@digest] [-s image.sif] image.cdx.json
+
+  -d  Ubuntu release, default from the file name, e.g. u24 is 24.04
+  -n  don't look up missing source packages, e.g. offline
+  -r  GitHub release, default the build in the file name if it's a tag
+      (for a patched release, its hotfix release)
+  -o  output file of one SBOM, - for stdout; default <image-name>.cdx.json
+      next to the SBOM
+  -i  add the image's purl, from its registry reference with digest
+  -s  add the SIF image's SHA-256, as a reference to the SIF file next to
+      the SBOM
+
+-i and -s update a CycloneDX SBOM of this script in place, keeping its
+serial number and incrementing its version. The release script uses them
+once the image is pushed and its digest known.
+"""
+
+import argparse
+import gzip
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import quote
+
+UBUNTU_MIRROR = "https://archive.ubuntu.com/ubuntu"
+UBUNTU_CODENAMES = {"24.04": "noble", "26.04": "resolute"}
+UBUNTU_COMPONENTS = ["main", "restricted", "universe", "multiverse"]
+CACHE_DIR = Path(__file__).resolve().parent.parent / "tmp" / "scan" / "cache"
+CACHE_MAX_AGE = 86400
+REPO_URL = "https://github.com/lumi-ai-factory/laifs-container-recipes"
+SUPPLIER = {"name": "LUMI AI Factory", "url": ["https://github.com/lumi-ai-factory"]}
+BUILD_VERSION_PROPERTY = "eu.lumi-ai-factory:build-version"
+# e.g. docker.io/lumiaifactory/lumi-multitorch:full-u24r72f21m50t213-20261203_073330@sha256:<64 hex digits>
+IMAGE_REFERENCE = re.compile(
+    r"(?P<repository>[^@:]+/(?P<name>[^/@:]+)):(?P<tag>[\w.-]+)@(?P<digest>sha256:[0-9a-f]{64})"
+)
+
+
+def release_tags():
+    """The release tags in this repository, e.g. lumi-multitorch-u24r70f21m50t210-20260807_115122"""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent), "tag", "-l", "lumi-multitorch-*"],
+            check=True, capture_output=True, text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        print("No git tags found; give the release with -r", file=sys.stderr)
+        return set()
+    return set(result.stdout.split())
+
+
+def release_from_name(sbom_file, tags):
+    """lumi-multitorch-<variant>-<build-id> of lumi-multitorch-<image>-<variant>-<build-id>.json, if it's a tag"""
+    match = re.fullmatch(r"lumi-multitorch-[a-z]+-(u\w+-\d{8}_\d{6})", sbom_file.stem)
+    if match and f"lumi-multitorch-{match.group(1)}" in tags:
+        return f"lumi-multitorch-{match.group(1)}"
+    return None
+
+
+def ubuntu_release(sbom_file):
+    """ubuntu-24.04 from u24 in the variant of the file name"""
+    match = re.search(r"-u(\d\d)r\d", sbom_file.name)
+    if not match:
+        sys.exit(f"No Ubuntu release in the name of {sbom_file}; give it with -d, e.g. -d ubuntu-24.04")
+    return f"ubuntu-{match.group(1)}.04"
+
+
+def refresh_index(path):
+    """Download one package index to the cache, if it changed. True if it did."""
+    cached = CACHE_DIR / path
+    if cached.exists() and time.time() - cached.stat().st_mtime < CACHE_MAX_AGE:
+        return False
+
+    request = urllib.request.Request(f"{UBUNTU_MIRROR}/{path}")
+    if cached.exists():
+        # HTTP date; Python's time formatting uses the C locale's names
+        request.add_header("If-Modified-Since", time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(cached.stat().st_mtime)))
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            data = response.read()
+    except urllib.request.HTTPError as error:
+        if error.code != 304:
+            raise
+        # Not modified, e.g. the release pocket: check again in a day
+        cached.touch()
+        return False
+
+    print(f"Downloaded {UBUNTU_MIRROR}/{path}", file=sys.stderr)
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cached.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(cached)
+    return True
+
+
+def parse_index(path):
+    """{binary package: [source package, {version: source version}]} of one
+    package index, for the packages with a "Source: <name> [(<version>)]"
+    field, i.e. whose source has another name or version"""
+    sources = {}
+
+    def add(stanza):
+        package, version, source = (stanza.get(k) for k in ("Package", "Version", "Source"))
+        if not (package and source):
+            return
+        name, *source_version = source.split()
+        entry = sources.setdefault(package, [name, {}])
+        entry[0] = name
+        if source_version and version:
+            entry[1][version] = source_version[0].strip("()")
+
+    stanza = {}
+    with gzip.open(CACHE_DIR / path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                add(stanza)
+                stanza = {}
+            elif line.startswith(("Package: ", "Version: ", "Source: ")):
+                key, value = line.split(": ", 1)
+                stanza[key] = value.strip()
+    add(stanza)
+    return sources
+
+
+def ubuntu_sources(distro):
+    """parse_index() of all of Ubuntu's package indexes of a release"""
+    version = distro.removeprefix("ubuntu-")
+    if version not in UBUNTU_CODENAMES:
+        sys.exit(f"Unknown Ubuntu release {version}; add its codename to UBUNTU_CODENAMES, or use -n")
+    codename = UBUNTU_CODENAMES[version]
+    paths = [
+        f"dists/{pocket}/{component}/binary-amd64/Packages.gz"
+        for pocket in (codename, f"{codename}-updates", f"{codename}-security")
+        for component in UBUNTU_COMPONENTS
+    ]
+
+    with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+        changed = any(list(pool.map(refresh_index, paths)))
+
+    # The parsed indexes, rebuilt only when one of them changed
+    table = CACHE_DIR / f"source-packages-{codename}.json"
+    if table.exists() and not changed:
+        return json.loads(table.read_text())
+    sources = {}
+    for path in paths:
+        for package, (name, versions) in parse_index(path).items():
+            entry = sources.setdefault(package, [name, {}])
+            entry[0] = name
+            entry[1].update(versions)
+    tmp = table.with_suffix(".tmp")
+    tmp.write_text(json.dumps(sources))
+    tmp.replace(table)
+    return sources
+
+
+def trivy_source_properties(source, source_version):
+    """Trivy's properties of a deb package's source, the version split as
+    Trivy does, e.g. 14.2.0 and 4ubuntu2~24.04.1"""
+    properties = {"SrcName": source}
+    if source_version:
+        epoch, _, rest = source_version.rpartition(":") if ":" in source_version else ("", "", source_version)
+        upstream, _, revision = rest.rpartition("-") if "-" in rest else (rest, "", "")
+        if epoch:
+            properties["SrcEpoch"] = epoch
+        properties["SrcVersion"] = upstream
+        if revision:
+            properties["SrcRelease"] = revision
+    return [{"name": f"aquasecurity:trivy:{key}", "value": value} for key, value in properties.items()]
+
+
+def component(manager, package, distro, sources):
+    """CycloneDX component of one package"""
+    name, version = package["name"], package["version"]
+    properties = []
+    if manager == "apt":
+        # e.g. the epoch's ':' must be encoded
+        purl = f"pkg:deb/ubuntu/{quote(name)}@{quote(version, safe='')}?distro={distro}"
+        if "source" in package:
+            source, source_version = package["source"], package["source_version"]
+            # Only a source version that differs, as from the indexes
+            if source_version == version:
+                source_version = None
+        else:
+            source, source_versions = sources.get(name, (name, {}))
+            source_version = source_versions.get(version)
+        if source != name or source_version:
+            upstream = f"{source}@{source_version}" if source_version else source
+            purl += f"&upstream={quote(upstream, safe='')}"
+            properties += trivy_source_properties(source, source_version)
+    elif manager == "pip":
+        # Without the local label, see the docstring
+        version = version.split("+", 1)[0]
+        # PEP 503 normalized name, as in the purl spec
+        purl = f"pkg:pypi/{re.sub(r'[-_.]+', '-', name).lower()}@{quote(version, safe='')}"
+    else:
+        return None
+    result = {
+        "type": "library",
+        "bom-ref": purl,
+        "name": name,
+        "version": version,
+        "purl": purl,
+    }
+    if version != package["version"]:
+        properties.append({"name": BUILD_VERSION_PROPERTY, "value": package["version"]})
+    if properties:
+        result["properties"] = properties
+    return result
+
+
+def convert(sbom_file, sbom, distro, sources, release):
+    """CycloneDX document of one SBOM"""
+    unknown = set(sbom) - {"apt", "pip"}
+    if unknown:
+        print(f"{sbom_file}: skipping unknown package managers: {', '.join(sorted(unknown))}", file=sys.stderr)
+
+    components = [
+        c for manager in ("apt", "pip")
+        for package in sbom.get(manager, [])
+        if (c := component(manager, package, distro, sources))
+    ]
+    # Scanners use the operating system to pick the distribution's advisories
+    os_name, os_version = distro.split("-", 1)
+    components.insert(0, {
+        "type": "operating-system",
+        "bom-ref": distro,
+        "name": os_name,
+        "version": os_version,
+    })
+
+    repository = {"type": "vcs", "url": REPO_URL}
+    references = [repository]
+    if release:
+        references.append({"type": "release-notes", "url": f"{REPO_URL}/releases/tag/{release}"})
+
+    return {
+        "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        # Unique for every BOM, even if its contents don't change
+        "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+        "version": 1,
+        "metadata": {
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "tools": {"components": [{
+                "type": "application",
+                "name": "sbom-to-cyclonedx",
+                "externalReferences": [repository],
+            }]},
+            "component": {
+                "type": "container",
+                "name": sbom_file.stem,
+                "supplier": SUPPLIER,
+                "externalReferences": references,
+            },
+        },
+        "components": components,
+    }
+
+
+def image_purl(reference):
+    """purl of an image in a registry, as in the purl spec, e.g.
+    pkg:oci/lumi-multitorch@sha256%3A...?repository_url=docker.io/lumiaifactory/lumi-multitorch&tag=full-..."""
+    match = IMAGE_REFERENCE.fullmatch(reference)
+    if not match:
+        sys.exit(f"Not an image reference with a digest: {reference}, "
+                 "e.g. docker.io/<namespace>/<repository>:<tag>@sha256:<digest>")
+    return (f"pkg:oci/{match['name'].lower()}@{quote(match['digest'], safe='')}"
+            f"?repository_url={quote(match['repository'], safe='/')}&tag={quote(match['tag'], safe='')}")
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def add_image(bom_file, image, sif):
+    """Add the image's purl and the SIF image's SHA-256 to a CycloneDX SBOM,
+    in place. Running it again with the same image changes nothing."""
+    bom = json.loads(bom_file.read_text())
+    image_component = bom["metadata"]["component"]
+    before = json.dumps(image_component, sort_keys=True)
+
+    if image:
+        purl = image_purl(image)
+        image_component["bom-ref"] = purl
+        image_component["purl"] = purl
+    if sif:
+        if not sif.is_file():
+            sys.exit(f"{sif} not found")
+        # A relative URL, for the release directory with both files
+        reference = {
+            "type": "distribution",
+            "url": sif.name,
+            "comment": "SIF image, in the same directory as this SBOM",
+            "hashes": [{"alg": "SHA-256", "content": sha256_of(sif)}],
+        }
+        references = [
+            r for r in image_component.get("externalReferences", [])
+            if not (r["type"] == "distribution" and r["url"] == sif.name)
+        ]
+        image_component["externalReferences"] = references + [reference]
+
+    if json.dumps(image_component, sort_keys=True) == before:
+        print(f"{bom_file}: unchanged", file=sys.stderr)
+        return
+    # CycloneDX: a modified BOM keeps its serial number and gets the next version
+    bom["version"] = bom.get("version", 1) + 1
+    tmp = bom_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(bom, indent=2) + "\n")
+    tmp.replace(bom_file)
+    print(f"{bom_file}: version {bom['version']}, "
+          f"{'purl ' + image_component['purl'] if 'purl' in image_component else 'no purl'}"
+          f"{', SIF ' + sif.name if sif else ''}", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Convert the images' SBOMs to CycloneDX.")
+    parser.add_argument("-d", "--distro", help="Ubuntu release, e.g. ubuntu-24.04, default from the file name")
+    parser.add_argument("-n", "--no-sources", action="store_true", help="don't look up source packages missing from the SBOM")
+    parser.add_argument("-r", "--release", help="GitHub release of the images, default from the file name if it's a tag")
+    parser.add_argument("-o", "--output", help="output file with one SBOM, - for stdout")
+    parser.add_argument("-i", "--image", help="add the image's purl to a CycloneDX SBOM, from registry/repository:tag@digest")
+    parser.add_argument("-s", "--sif", type=Path, help="add the SIF image's SHA-256 to a CycloneDX SBOM")
+    parser.add_argument("sboms", nargs="+", type=Path)
+    args = parser.parse_args()
+
+    if args.image or args.sif:
+        if len(args.sboms) != 1 or not args.sboms[0].name.endswith(".cdx.json"):
+            sys.exit("-i and -s need exactly one CycloneDX SBOM, <image-name>.cdx.json")
+        if args.distro or args.no_sources or args.release or args.output:
+            sys.exit("-i and -s update a CycloneDX SBOM in place, without -d, -n, -r or -o")
+        add_image(args.sboms[0], args.image, args.sif)
+        return
+
+    sboms = [f for f in args.sboms if not f.name.endswith(("-changes.json", "-scan.json", ".cdx.json"))]
+    if args.output and len(sboms) != 1:
+        sys.exit("-o needs exactly one SBOM")
+    if args.distro and not re.fullmatch(r"ubuntu-\d\d\.\d\d", args.distro):
+        sys.exit(f"Unknown distro {args.distro}, e.g. ubuntu-24.04")
+
+    tags = set() if args.release else release_tags()
+    sources_by_distro = {}
+    for sbom_file in sboms:
+        sbom = json.loads(sbom_file.read_text())
+        distro = args.distro or ubuntu_release(sbom_file)
+        # Only for SBOMs without the sources, written before list-packages
+        lookup = any("source" not in p for p in sbom.get("apt", []))
+        if lookup and not args.no_sources and distro not in sources_by_distro:
+            sources_by_distro[distro] = ubuntu_sources(distro)
+        sources = sources_by_distro.get(distro, {})
+        release = args.release or release_from_name(sbom_file, tags)
+
+        bom = convert(sbom_file, sbom, distro, sources, release)
+        text = json.dumps(bom, indent=2) + "\n"
+        if args.output == "-":
+            sys.stdout.write(text)
+            continue
+        out = Path(args.output) if args.output else sbom_file.with_suffix(".cdx.json")
+        out.write_text(text)
+        upstream = sum("&upstream=" in c.get("purl", "") for c in bom["components"])
+        local = sum(any(p["name"] == BUILD_VERSION_PROPERTY for p in c.get("properties", [])) for c in bom["components"])
+        print(f"{out}: {len(bom['components']) - 1} packages, {upstream} with a source package, "
+              f"{local} with a local version, release {release or 'unknown'}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

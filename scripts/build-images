@@ -1,5 +1,10 @@
 #!/bin/bash
 
+# Image metadata that is the same for all recipes, see parse_step
+REPO_URL="https://github.com/lumi-ai-factory/laifs-container-recipes"
+IMAGE_VENDOR="LUMI AI Factory"
+LABEL_PREFIX="eu.lumi-ai-factory"
+
 log() {
     # Write command to log file. If no args are entered, open an input stream.
     if [ $# -gt 0 ]; then
@@ -10,7 +15,8 @@ log() {
 }
 
 usage() {
-    echo "Usage build-images <build|dump|commands> <recipe file> <target directory>"
+    echo "Usage: build-images build <recipe file> <target directory>"
+    echo "       build-images <dump|commands> <recipe file> [target directory]"
     exit 1
 }
 
@@ -96,6 +102,34 @@ get_image_name() {
     fi
 }
 
+set_apptainer_tmpdir() {
+    # Apptainer unpacks the whole image into its temp dir, which defaults to
+    # $TMPDIR or /tmp and is often a small tmpfs. If it doesn't have free
+    # space for twice the image size, use tmp/apptainer in the repository
+    # root instead. An APPTAINER_TMPDIR set by the user is always kept.
+    #
+    local IMAGE=$1
+
+    if [[ -n "${APPTAINER_TMPDIR_USER:-}" ]]; then
+        return
+    fi
+
+    local DEFAULT_TMPDIR="${TMPDIR:-/tmp}"
+    local IMAGE_SIZE=$(podman image inspect --format '{{.Size}}' "$IMAGE")
+    local NEEDED=$((IMAGE_SIZE * 2))
+    local AVAILABLE=$(df --output=avail -B1 "$DEFAULT_TMPDIR" | tail -n 1)
+
+    if (( AVAILABLE >= NEEDED )); then
+        unset APPTAINER_TMPDIR
+        log "*** Using default Apptainer temp dir $DEFAULT_TMPDIR ($((AVAILABLE / 1024**3)) GiB free, $((NEEDED / 1024**3)) GiB needed)"
+    else
+        export APPTAINER_TMPDIR="$(realpath "$(dirname "$0")/..")/tmp/apptainer"
+        mkdir -p "$APPTAINER_TMPDIR"
+        log "*** Using Apptainer temp dir $APPTAINER_TMPDIR, $DEFAULT_TMPDIR has $((AVAILABLE / 1024**3)) GiB free but $((NEEDED / 1024**3)) GiB is needed"
+    fi
+}
+
+
 export_image() {
     # Export OCI archive produced by Podman into Singularity image file.
     #
@@ -119,11 +153,127 @@ export_image() {
     log "*** Exporting image with command $OCI_COMMAND"
     ${OCI_COMMAND[@]} 2>&1 | sed -e 's/^/    /' | log
 
+    set_apptainer_tmpdir "${IMAGE_NAME}:${IMAGE_TAG}"
+
     log "*** Creating sif file with command $SIF_COMMAND"
     ${SIF_COMMAND[@]} 2>&1 | sed -e 's/^/    /' | log
 
     log "*** Image checksums:"
     sha256sum "$OCI_FILE" "$SIF_FILE" | sed -e 's/^/    /' | log
+}
+
+
+inspect_image() {
+    # Print "podman image inspect" of an image for the build log, without
+    # GraphDriver: it has the paths of the image layers in the local storage
+    # of the build host (e.g. under the home directory), which say nothing
+    # about the image.
+    #
+    podman image inspect "$1" | jq 'map(del(.GraphDriver))'
+}
+
+
+save_sbom() {
+    # Write the SBOM of the image as <image>-<tag>.json: {apt: [...]} and,
+    # if the Python on PATH isn't Ubuntu's, pip: [...]. The packages are listed by
+    # running scripts/list-packages in the image, without network and
+    # bypassing its entrypoint, so the SBOM is of the final image whatever
+    # its Containerfile does.
+    #
+    local IMAGE_NAME=$1
+    local IMAGE_TAG=$2
+    local SBOM_FILE="${BUILD_DIR}/${IMAGE_NAME}-${IMAGE_TAG}.json"
+
+    if podman run -i --rm --pull=never --network=none --entrypoint /bin/sh \
+            "${IMAGE_NAME}:${IMAGE_TAG}" -s < "$(dirname "$0")/list-packages" 2> >(log) |
+        jq -s '{apt: map(objects)} + (map(arrays) | if length > 0 then {pip: .[0]} else {} end)' > "$SBOM_FILE"
+    then
+        log "*** SBOM saved to $SBOM_FILE"
+    else
+        rm -f "$SBOM_FILE"
+        log "*** Could not list the packages of the image, SBOM not saved"
+    fi
+}
+
+
+write_image_readme() {
+    # Write <image>-<tag>.md with the image ID and creation time, the image
+    # description of the recipe step and the checksums of the image's files.
+    # Call it after the last line of the build log, as the log is checksummed.
+    #
+    local STEP_JSON=$1
+    local IMAGE_NAME=$2
+    local IMAGE_TAG=$3
+    local IMAGE_ID=$4
+
+    local IMAGE_BUILD_NAME="${IMAGE_NAME}-${IMAGE_TAG}"
+    local README_FILE="${BUILD_DIR}/${IMAGE_BUILD_NAME}.md"
+
+    local IMAGE_META IMAGE_DESC
+    # Markdown joins consecutive lines into one paragraph, so the image
+    # metadata is a list and the checksums are in a code block
+    IMAGE_META=$(podman image inspect "$IMAGE_ID" | jq -r 'first|{Id,Created}|to_entries[]|"- \(.key): \(.value)"')
+    IMAGE_DESC=$(jq -r '.desc // ""' <<< "$STEP_JSON")
+
+    {
+        printf '# Container Image %s\n\n' "$IMAGE_BUILD_NAME"
+        printf '%s\n\n' "$IMAGE_META"
+        printf '## Description\n\n%s\n\n' "$IMAGE_DESC"
+        printf '## Files\n\n'
+        printf 'SHA256 checksums:\n\n```\n'
+        # File names relative to the build directory, and only the files
+        # that exist (images without an SBOM have no .json)
+        (
+            cd "$BUILD_DIR"
+            local f
+            for f in "${IMAGE_BUILD_NAME}".{Containerfile,json,log,sif}; do
+                if [[ -f "$f" ]]; then
+                    sha256sum "$f"
+                fi
+            done
+        )
+        printf '```\n'
+    } > "$README_FILE"
+
+    echo "Wrote $README_FILE"
+}
+
+
+tag_build_stages() {
+    # Tag the intermediate stages of a multi-stage build as
+    # <image name>-<stage name>:<image tag>. Re-running the build up to each
+    # stage only hits the layer cache, so this tags the existing stage images
+    # without building or copying anything. Tagged stage images are also kept
+    # by "podman image prune", which keeps their cached layers available.
+    #
+    local CF_FILE=$1
+    local IMAGE_NAME=$2
+    local IMAGE_TAG=$3
+
+    # Names of all stages except the last one, which is the image itself
+    local STAGES=$(grep -iE '^FROM\s' "$CF_FILE" | head -n -1 | grep -ioP '\sAS\s+\K\S+' || true)
+
+    for stage in $STAGES; do
+        local STAGE_IMAGE="${IMAGE_NAME}-${stage}:${IMAGE_TAG}"
+        local OUTPUT
+
+        log "*** Tagging build stage ${stage} as ${STAGE_IMAGE}"
+
+        # No --label here, as it would add a new image layer on top of the stage
+        OUTPUT=$(podman build -f "$CF_FILE" --target "$stage" \
+            --secret=id=github-netrc,src=".github/auth/build.netrc" \
+            -t "$STAGE_IMAGE" . 2>&1) || fail "Tagging build stage ${stage} of ${IMAGE_NAME} failed."
+        sed -e 's/^/    /' <<< "$OUTPUT" | log
+
+        # Every step after FROM must have come from the cache
+        local STEPS=$(grep -cE 'STEP [0-9]+/[0-9]+: ' <<< "$OUTPUT" || true)
+        local FROMS=$(grep -ciE 'STEP [0-9]+/[0-9]+: FROM ' <<< "$OUTPUT" || true)
+        local CACHED=$(grep -c -- '--> Using cache ' <<< "$OUTPUT" || true)
+
+        if [[ $((STEPS - FROMS)) -ne $CACHED ]]; then
+            fail "Build stage ${stage} of ${IMAGE_NAME} was not fully cached and was rebuilt, see ${LOG_FILE}"
+        fi
+    done
 }
 
 
@@ -150,7 +300,7 @@ parse_step() {
     # the base image tag (as it's pre-determined), but for all other images
     # the tag is determined at build time. This means that for these images
     # the cf_hash is the sha1 of the final Containerfile content without
-    # the line specifying the BASE_IMAGE_TAG. The 'first-in-the-chain'
+    # the value of the BASE_IMAGE_TAG ARG. The 'first-in-the-chain'
     # images also have another speciality, which is that their cf_lineage
     # and cf_hash are the same as there's no parent Containerfile for them.
 
@@ -177,7 +327,7 @@ parse_step() {
         # Deleting everything after the last comma gives us the parent cf_lineage.
         STEP_DATA["CF_PARENT"]=$(sed 's/,[^,]*$//' <<< "${STEP_DATA['CF_LINEAGE']}")
 
-        local EXISTING_PARENT="$(get_latest_image_by_lineage ${STEP_DATA["IMAGE_NAME"]} ${STEP_DATA['CF_PARENT']})"
+        local EXISTING_PARENT="$(get_latest_image_by_lineage ${STEP_DATA["BASE_IMAGE"]} ${STEP_DATA['CF_PARENT']})"
 
         if [[ -n "$EXISTING_PARENT" ]]; then
             # We may or may not be using this exact image. To be sure, we would need to peek at the previous steps.
@@ -189,12 +339,15 @@ parse_step() {
             STEP_DATA["BASE_IMAGE_TAG"]=${BUILD_TAG}
         fi
 
-        local CF_HEADER="# Start of dynamically injected content"
-        local CF_EXTRA="ARG BASE_IMAGE_TAG=${STEP_DATA["BASE_IMAGE_TAG"]}"
-        local CF_FOOTER="# End of dynamically injected content"
         local CF_TEXT=$(jq -r '.cf_text' <<< "$STEP_JSON")
+        local ARG_PATTERN='^ARG BASE_IMAGE_TAG[[:space:]]*$'
 
-        STEP_DATA["CF_CONTENT"]="$CF_HEADER"$'\n'"$CF_EXTRA"$'\n'"$CF_FOOTER"$'\n'"$CF_TEXT"
+        if ! grep -qE "$ARG_PATTERN" <<< "$CF_TEXT"; then
+            fail "Containerfile for ${STEP_DATA['IMAGE_NAME']} has no 'ARG BASE_IMAGE_TAG' line to set the base image tag"
+        fi
+
+        # Set the base image tag determined at build time as the default value
+        STEP_DATA["CF_CONTENT"]=$(sed -E "s/${ARG_PATTERN}/ARG BASE_IMAGE_TAG=${STEP_DATA['BASE_IMAGE_TAG']}/" <<< "$CF_TEXT")
 
     fi
 
@@ -206,25 +359,46 @@ parse_step() {
         STEP_DATA["FORCE_NEW"]=$(jq -r '.force // "false"' <<< "$STEP_JSON")
     fi
 
-    local ENV_ARGS=$(jq -r '.env.[]|split("=")|"ARG \(.[0])=\(.[1])"' <<< "$STEP_JSON")
-    local BUILD_ARGS=$(printf "%s\n%s" "$BASE_ARGS" "$ENV_ARGS")
-
     if [[ -n "${STEP_DATA['EXISTING_IMAGE']}" && "${STEP_DATA["FORCE_NEW"]}" != "true" ]]; then
         STEP_DATA["SKIP_BUILD"]="true"
     else
         STEP_DATA["SKIP_BUILD"]="false"
     fi
 
+    # Metadata of the image, with the standard OCI annotation keys. Every key
+    # is set on every build, because an image inherits the labels of its base
+    # image, such as org.opencontainers.image.version of the Ubuntu image. The
+    # labels describe the build that produced the image, so an image reused
+    # from an earlier build (SKIP_BUILD) keeps the labels of that build.
+    # "created" is when the build of the image started.
+    local BASE_NAME="${STEP_DATA['BASE_IMAGE']}${STEP_DATA['BASE_IMAGE_TAG']:+:${STEP_DATA['BASE_IMAGE_TAG']}}"
+    local LABELS=(
+        --label cf_lineage="${STEP_DATA['CF_LINEAGE']}"
+        --label org.opencontainers.image.title="${STEP_DATA['IMAGE_NAME']}"
+        --label org.opencontainers.image.version="${RELEASE_ID}"
+        --label org.opencontainers.image.created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        --label org.opencontainers.image.revision="${GIT_REVISION}"
+        --label org.opencontainers.image.source="${REPO_URL}"
+        --label org.opencontainers.image.url="${REPO_URL}/releases/tag/${RELEASE_ID}"
+        --label org.opencontainers.image.vendor="${IMAGE_VENDOR}"
+        --label org.opencontainers.image.base.name="${BASE_NAME}"
+        --label "${LABEL_PREFIX}.recipe=${RECIPE_NAME}"
+    )
+
     local BUILD_COMMAND=(
         podman build -f "$BUILD_DIR/${STEP_DATA['CF_NAME']}"
         --secret=id=github-netrc,src=".github/auth/build.netrc"
-        --label cf_lineage="${STEP_DATA['CF_LINEAGE']}"
+        "${LABELS[@]}"
         -t "${STEP_DATA['IMAGE_NAME']}:${STEP_DATA['IMAGE_TAG']}"
         -t "${STEP_DATA['IMAGE_NAME']}:latest"
         .
     )
 
-    STEP_DATA["BUILD_COMMAND"]="${BUILD_COMMAND[@]}"
+    # Quote each argument, as the command is run with eval and label values
+    # can have spaces
+    local QUOTED_COMMAND
+    printf -v QUOTED_COMMAND '%q ' "${BUILD_COMMAND[@]}"
+    STEP_DATA["BUILD_COMMAND"]="${QUOTED_COMMAND% }"
 }
 
 
@@ -241,7 +415,16 @@ build_image() {
 
     if [[ ${STEP['SKIP_BUILD']} == "true" ]]; then
         log "Skipping build for ${STEP['IMAGE_NAME']}. Using existing image ${STEP['EXISTING_IMAGE']}:"
-        podman image inspect ${STEP['EXISTING_IMAGE']} | log
+        inspect_image "${STEP['EXISTING_IMAGE']}" | sed -e 's/^/    /' | log
+
+        # Give the reused image the tag of this build, so that the images
+        # built on top of it and the post-build scripts can refer to it.
+        podman tag "${STEP['EXISTING_IMAGE']}" "${STEP['IMAGE_NAME']}:${STEP['IMAGE_TAG']}" "${STEP['IMAGE_NAME']}:latest"
+        log "*** Tagged ${STEP['EXISTING_IMAGE']} as ${STEP['IMAGE_NAME']}:${STEP['IMAGE_TAG']} and ${STEP['IMAGE_NAME']}:latest"
+
+        # The SBOM is in the reused image, so the build directory has the
+        # SBOM of every image, e.g. for the package changes of a release
+        save_sbom "${STEP['IMAGE_NAME']}" "${STEP['IMAGE_TAG']}"
         return
     fi
 
@@ -271,7 +454,9 @@ build_image() {
     fi
 
     log "*** Image info:"
-    podman image inspect $image_id| sed -e 's/^/    /' | log
+    inspect_image "$image_id" | sed -e 's/^/    /' | log
+
+    tag_build_stages "${BUILD_DIR}/${STEP['CF_NAME']}" "${STEP['IMAGE_NAME']}" "${STEP['IMAGE_TAG']}"
 
     if [[ -n "${STEP['IMAGE_DEF']}" ]]; then
         export_image "${STEP['IMAGE_NAME']}" "${STEP['IMAGE_TAG']}" "${STEP['IMAGE_DEF']}"
@@ -279,9 +464,31 @@ build_image() {
         export_image "${STEP['IMAGE_NAME']}" "${STEP['IMAGE_TAG']}"
     fi
 
+    save_sbom "${STEP['IMAGE_NAME']}" "${STEP['IMAGE_TAG']}"
+
     log "*** Building image ${STEP['IMAGE_NAME']}:${STEP['IMAGE_TAG']} completed at $(date)"
 
+    # Last, as the README has the checksum of the build log: nothing may be
+    # logged after this
+    write_image_readme "$STEP_JSON" "${STEP['IMAGE_NAME']}" "${STEP['IMAGE_TAG']}" "$image_id"
+
     echo "Building ${STEP['IMAGE_NAME']}:${STEP['IMAGE_TAG']} completed at $(date)"
+}
+
+read_recipe() {
+    # Set the recipe-wide build variables: the build tag, the recipe name, the
+    # release ID and the commit of this repository, marked "-dirty" if
+    # tracked files have changes. These go to the labels of each image.
+    #
+    BUILD_TAG=$(yq . $RECIPE_FILE | jq -r '.tag')
+    RECIPE_NAME=$(yq . $RECIPE_FILE | jq -r '.name')
+    RELEASE_ID=$(yq . $RECIPE_FILE | jq -r '.release // "\(.name)-\(.tag)"')
+
+    local REPO_DIR="$(dirname "$(readlink -f "$0")")/.."
+    GIT_REVISION=$(git -C "$REPO_DIR" rev-parse HEAD)
+    if ! git -C "$REPO_DIR" diff --quiet HEAD; then
+        GIT_REVISION+="-dirty"
+    fi
 }
 
 build_images() {
@@ -289,7 +496,7 @@ build_images() {
     #
     echo "Building images from recipe $(yq . $RECIPE_FILE | jq -r '.name') at $RECIPE_FILE"
 
-    BUILD_TAG=$(yq . $RECIPE_FILE | jq -r '.tag')
+    read_recipe
 
     yq -c . $RECIPE_FILE | jq -c '.steps.[]' | while IFS= read -r step; do
         build_image "${step}"
@@ -298,7 +505,7 @@ build_images() {
 
 dump_recipe() {
 
-    BUILD_TAG=$(yq . $RECIPE_FILE | jq -r '.tag')
+    read_recipe
 
     # Print internal representation of each step of a recipe
     echo -e "Recipe $(yq . $RECIPE_FILE | jq -r '.name') from file $RECIPE_FILE:\n"
@@ -323,7 +530,7 @@ dump_recipe() {
 
 show_commands() {
 
-    BUILD_TAG=$(yq . $RECIPE_FILE | jq -r '.tag')
+    read_recipe
 
     # Perform a dry run based on generated recipe
     yq -c . $RECIPE_FILE | jq -c '.steps.[]' | while IFS= read -r step_json; do
@@ -338,6 +545,10 @@ main() {
     # Set shell options
     set -eo pipefail  # Exit on non-zero exit status
     #set -x  # Print executed commands
+
+    # Remember whether the user set the Apptainer temp dir, as it may be
+    # changed per image later, see set_apptainer_tmpdir
+    APPTAINER_TMPDIR_USER="${APPTAINER_TMPDIR:-}"
 
     # Ensure availability of required shell features
     if ! check_bash_features; then
@@ -359,6 +570,13 @@ main() {
     RECIPE_FILE=$2
     if [ ! -f "$RECIPE_FILE" ]; then
         echo "Error: Recipe file '$RECIPE_FILE' not found or not a file."
+        usage
+    fi
+
+    # The build writes its files to the target directory, so it's required.
+    # Without it, the files would be written to /.
+    if [ "$ACTION" == "build" ] && [ "$#" -ne 3 ]; then
+        echo "Error: build needs a target directory."
         usage
     fi
 

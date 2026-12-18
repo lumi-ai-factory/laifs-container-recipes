@@ -1,19 +1,20 @@
-@@ BUILD_ARGS @@
-
-FROM $BASE_IMAGE:$BASE_IMAGE_TAG
-
 ARG BASE_IMAGE
 ARG BASE_IMAGE_TAG
 
-ARG VENV_PACKAGES
+FROM $BASE_IMAGE:$BASE_IMAGE_TAG
+
+ARG VENV_PIP_PACKAGES
 ARG VENV_PATH
 
 RUN set -ue; \
-  #
-  # Create a new venv and install some packages
-  #
-  python3.12 -m venv ${VENV_PATH}; \
-  . /opt/venv/bin/activate; \
-  pip install ${VENV_PACKAGES};
+    #
+    # Create a new venv and install some packages
+    #
+    python3 -m venv ${VENV_PATH}; \
+    . ${VENV_PATH}/bin/activate; \
+    pip install ${VENV_PIP_PACKAGES};
+
+# The venv's Python first, also for the SBOM's Python packages
+ENV PATH="${VENV_PATH}/bin:$PATH"
 
 CMD ["/bin/bash"]
