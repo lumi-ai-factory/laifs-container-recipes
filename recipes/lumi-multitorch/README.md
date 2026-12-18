@@ -44,7 +44,6 @@ These fields only describe the component in the READMEs:
 |---|---|
 | `title` | Name in the READMEs; components without one aren't listed |
 | `note` | Replaces "from <repo>", e.g. `"PyTorch's ROCm build, from {pip_url}"` |
-| `show_version` | `false` leaves out the version |
 
 A component is listed as `<title> <version> (<note>)`. For example, the
 torch image's component
@@ -76,20 +75,20 @@ component has the settings of the full image:
 
 The recipe name ends with a **software digest** of the main software
 versions, computed from the vars file, for example
-`lumi-multitorch-u24r72f21m50t213`:
+`lumi-multitorch-u24r72f23m50t213`:
 
 | Part | Meaning |
 |---|---|
 | `u24` | Ubuntu 24.04 |
 | `r72` | ROCm 7.2 |
-| `f21` | libfabric 2.1 |
+| `f23` | libfabric 2.3 |
 | `m50` | MPICH 5.0 |
 | `t213` | PyTorch 2.13 |
 
 | Name | Example | Used for |
 |---|---|---|
-| Release ID | `lumi-multitorch-u24r72f21m50t213-20261130_120000` | build directory, GitHub release, git tag, release directory on LUMI |
-| Image | `lumi-multitorch-full-u24r72f21m50t213-20261130_120000` | image files in the build directory |
+| Release ID | `lumi-multitorch-u24r72f23m50t213-20261130_120000` | build directory, GitHub release, git tag, release directory on LUMI |
+| Image | `lumi-multitorch-full-u24r72f23m50t213-20261130_120000` | image files in the build directory |
 
 ## Building
 
