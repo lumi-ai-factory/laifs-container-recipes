@@ -39,7 +39,6 @@ RUN set -ue; \
 
 ARG XPMEM_REPO
 ARG XPMEM_COMMIT
-ARG XPMEM_VERSION
 
 RUN set -ue; \
     #
@@ -60,34 +59,36 @@ RUN set -ue; \
         --libdir /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH) \
         --disable-kernel-module; \
     make -j "$(nproc)" DESTDIR="$TMPROOT" install; \
+    DEB_VERSION="$(sed -n 's/^AC_INIT(\[xpmem\], \[\([^]]*\)\].*/\1/p' configure.ac)-${XPMEM_COMMIT}"; \
     #
     cd /debs; \
-    fpm -s dir -t deb -n xpmem -v "${XPMEM_VERSION}-${XPMEM_COMMIT}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include usr/lib; \
-    dpkg -i "xpmem_${XPMEM_VERSION}-${XPMEM_COMMIT}_amd64.deb";
+    fpm -s dir -t deb -n xpmem -v "${DEB_VERSION}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include usr/lib; \
+    dpkg -i "xpmem_${DEB_VERSION}_amd64.deb";
 
 ARG CASSINI_HEADERS_SOURCE
-ARG CASSINI_HEADERS_VERSION
+ARG CASSINI_HEADERS_SHS_RELEASE
 
 RUN set -ue; \
     #
     # Cassini headers
     #
     TMPROOT=$(mktemp -d); \
-    CASSINI_HEADERS_TGZ="shs-${CASSINI_HEADERS_VERSION}.tar.gz"; \
+    CASSINI_HEADERS_TGZ="shs-${CASSINI_HEADERS_SHS_RELEASE}.tar.gz"; \
     CASSINI_HEADERS_URL="${CASSINI_HEADERS_SOURCE}/archive/refs/tags/release/${CASSINI_HEADERS_TGZ}"; \
     install -d "$TMPROOT/usr/share/cassini-headers" "$TMPROOT/usr/include" "$TMPROOT/src"; \
     curl -sSL -o "${TMPROOT}/src/${CASSINI_HEADERS_TGZ}" "${CASSINI_HEADERS_URL}"; \
     tar --transform='s|shs-cassini-headers-release-shs-[^/]*||' -C "${TMPROOT}/src" -xzf "${TMPROOT}/src/${CASSINI_HEADERS_TGZ}"; \
     cp "${TMPROOT}/src/share/cassini-headers/csr_defs.json" "$TMPROOT/usr/share/cassini-headers/"; \
     cp -r "${TMPROOT}"/src/include/* "$TMPROOT/usr/include/"; \
+    DEB_VERSION="$(awk '/^Version:/ {print $2; exit}' "${TMPROOT}/src/cray-cassini-headers-public.spec")-SHS${CASSINI_HEADERS_SHS_RELEASE}"; \
     cd /debs; \
-    fpm -s dir -t deb -n shs-cassini-headers -v "${CASSINI_HEADERS_VERSION}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include usr/share/cassini-headers; \
+    fpm -s dir -t deb -n shs-cassini-headers -v "${DEB_VERSION}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include usr/share/cassini-headers; \
     rm -rf "$TMPROOT"; \
-    dpkg -i "shs-cassini-headers_${CASSINI_HEADERS_VERSION}_amd64.deb";
+    dpkg -i "shs-cassini-headers_${DEB_VERSION}_amd64.deb";
 
 ARG CXI_HEADERS_REPO
 ARG CXI_HEADERS_COMMIT
-ARG CXI_HEADERS_VERSION
+ARG CXI_HEADERS_SHS_RELEASE
 
 RUN set -ue; \
     #
@@ -99,14 +100,15 @@ RUN set -ue; \
     cd "$TMPROOT/src/shs-cxi-driver"; \
     git checkout "${CXI_HEADERS_COMMIT}"; \
     cp -r include/* "$TMPROOT/usr/include/"; \
+    DEB_VERSION="$(awk '/^Version:/ {print $2; exit}' cray-cxi-driver.spec)-SHS${CXI_HEADERS_SHS_RELEASE}-${CXI_HEADERS_COMMIT}"; \
     cd /debs; \
-    fpm -s dir -t deb -n shs-cxi-driver-dev -v ${CXI_HEADERS_VERSION}-${CXI_HEADERS_COMMIT} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include; \
+    fpm -s dir -t deb -n shs-cxi-driver-dev -v "${DEB_VERSION}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr/include; \
     rm -rf "$TMPROOT"; \
-    dpkg -i shs-cxi-driver-dev_${CXI_HEADERS_VERSION}-${CXI_HEADERS_COMMIT}_amd64.deb;
+    dpkg -i "shs-cxi-driver-dev_${DEB_VERSION}_amd64.deb";
 
 ARG LIBCXI_REPO
 ARG LIBCXI_COMMIT
-ARG LIBCXI_VERSION
+ARG LIBCXI_SHS_RELEASE
 
 RUN set -ue; \
     #
@@ -120,14 +122,15 @@ RUN set -ue; \
     ./autogen.sh; \
     ./configure --with-udevrulesdir=/usr/lib/udev/rules.d --prefix=/usr --libdir /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH) --with-rocm=/opt/rocm ; \
     make -j "$(nproc)" DESTDIR="$TMPROOT" install; \
+    DEB_VERSION="$(awk '/^Version:/ {print $2; exit}' cray-libcxi.spec)-SHS${LIBCXI_SHS_RELEASE}-${LIBCXI_COMMIT}"; \
     cd /debs; \
-    fpm -s dir -t deb -n libcxi -v ${LIBCXI_VERSION}-${LIBCXI_COMMIT} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
+    fpm -s dir -t deb -n shs-libcxi -v "${DEB_VERSION}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
     rm -rf "$TMPROOT"; \
-    dpkg -i libcxi_${LIBCXI_VERSION}-${LIBCXI_COMMIT}_amd64.deb;
+    dpkg -i "shs-libcxi_${DEB_VERSION}_amd64.deb";
 
 ARG KDREG2_HEADERS_REPO
 ARG KDREG2_HEADERS_COMMIT
-ARG KDREG2_HEADERS_VERSION
+ARG KDREG2_HEADERS_SHS_RELEASE
 
 RUN set -ue; \
     #
@@ -139,14 +142,16 @@ RUN set -ue; \
     cd "$TMPROOT/src/shs-kdreg2"; \
     git checkout "${KDREG2_HEADERS_COMMIT}"; \
     install -Dm644 include/kdreg2.h "$TMPROOT/usr/include/linux/kdreg2.h"; \
+    DEB_VERSION="$(awk '/^Version:/ {print $2; exit}' kdreg2.spec)-SHS${KDREG2_HEADERS_SHS_RELEASE}-${KDREG2_HEADERS_COMMIT}"; \
     cd /debs; \
-    fpm -s dir -t deb -n shs-kdreg2-dev -v ${KDREG2_HEADERS_VERSION}-${KDREG2_HEADERS_COMMIT} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
+    fpm -s dir -t deb -n shs-kdreg2-dev -v "${DEB_VERSION}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
     rm -rf "$TMPROOT"; \
-    dpkg -i "shs-kdreg2-dev_${KDREG2_HEADERS_VERSION}-${KDREG2_HEADERS_COMMIT}_amd64.deb";
+    dpkg -i "shs-kdreg2-dev_${DEB_VERSION}_amd64.deb";
 
 ARG LIBFABRIC_REPO
 ARG LIBFABRIC_COMMIT
 ARG LIBFABRIC_VERSION
+ARG LIBFABRIC_SHS_RELEASE
 
 RUN set -ue; \
     #
@@ -157,6 +162,13 @@ RUN set -ue; \
     git clone ${LIBFABRIC_REPO} "$TMPROOT/src/libfabric"; \
     cd "$TMPROOT/src/libfabric"; \
     git checkout "${LIBFABRIC_COMMIT}"; \
+    # The version is given in the vars for the image tag, check it
+    AC_INIT_VERSION="$(sed -n 's/^AC_INIT(\[libfabric\], \[\([^]]*\)\].*/\1/p' configure.ac)"; \
+    if [ "$AC_INIT_VERSION" != "$LIBFABRIC_VERSION" ]; then \
+        echo "Error: libfabric version is $AC_INIT_VERSION at ${LIBFABRIC_COMMIT}, not $LIBFABRIC_VERSION" >&2; \
+        exit 1; \
+    fi; \
+    DEB_VERSION="${LIBFABRIC_VERSION}-SHS${LIBFABRIC_SHS_RELEASE}-${LIBFABRIC_COMMIT}"; \
     ./autogen.sh; \
     ./configure LDFLAGS=-Wl,--build-id --prefix=/usr \
         --enable-only \
@@ -173,9 +185,9 @@ RUN set -ue; \
         --libdir /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH); \
     make -j "$(nproc)" DESTDIR="$TMPROOT" install; \
     cd /debs; \
-    fpm -s dir -t deb -n libfabric -v ${LIBFABRIC_VERSION}-${LIBFABRIC_COMMIT} --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
+    fpm -s dir -t deb -n shs-libfabric -v "${DEB_VERSION}" --description "LUMI-AIF-$(date -u +'%Y%m%d%H%M%S')" --prefix / -C "$TMPROOT" usr; \
     rm -rf "$TMPROOT"; \
-    dpkg -i libfabric_${LIBFABRIC_VERSION}-${LIBFABRIC_COMMIT}_amd64.deb
+    dpkg -i "shs-libfabric_${DEB_VERSION}_amd64.deb"
 
 FROM base as libfabric
 
