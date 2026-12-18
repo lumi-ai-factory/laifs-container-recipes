@@ -54,7 +54,11 @@ main() {
     # BUILD_TAG=$(printf "%x" ${START_EPOCH})
     #
     BUILD_TAG=$TIMESTAMP
-    NAME=$(scripts/render-recipe $BUILD_TAG $TEMPLATE $VARS | yq . | jq -r '.name')
+    # Render the recipe once, before the build directory, which is named
+    # after the recipe, exists
+    local recipe
+    recipe=$(scripts/render-recipe $BUILD_TAG $TEMPLATE $VARS $README_J2)
+    NAME=$(yq . <<< "$recipe" | jq -r '.name')
 
     # Define build paths
     build_dir="builds/$NAME-${TIMESTAMP}"
@@ -84,8 +88,8 @@ main() {
     )
     fi
 
-    echo "$(date +'%Y%m%d %H:%M:%S') generating recipe from template and vars file" | tee -a $build_log
-    scripts/render-recipe $BUILD_TAG $TEMPLATE $VARS $README_J2 > $recipe_file
+    echo "$(date +'%Y%m%d %H:%M:%S') writing recipe rendered from template and vars file" | tee -a $build_log
+    printf '%s\n' "$recipe" > $recipe_file
 
     echo "$(date +'%Y%m%d %H:%M:%S') sha256 sums for the template, vars and final recipe are:" | tee -a $build_log
     sha256sum $TEMPLATE $VARS $recipe_file | sed -e 's/^/    /' | tee -a $build_log
