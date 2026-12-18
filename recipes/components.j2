@@ -12,36 +12,45 @@
 
 {#- Fields of a component that only describe it in the documentation (see component()),
     and are not passed to the build -#}
-{%- set doc_fields = ["name", "title", "note", "show_version"] -%}
+{%- set doc_fields = ["name", "title", "note"] -%}
 
 {#- Convert the components of an image into env entries named <NAME>_<FIELD>, joining lists with spaces.
     Values can refer to other fields of the same component as {field}, for example
-    "amdrocm-core-sdk{version}-{gpu_arch}". Write literal braces as {{ and }}. -#}
+    "amdrocm-core-sdk{version}-{gpu_arch}". Write literal braces as {{ and }}.
+    Values must be quoted strings or lists of them: YAML reads e.g. an unquoted
+    2.10 as the number 2.1. The entries are written as unescaped YAML and
+    Containerfile ARG text, with lists in double quotes, so values can't have
+    double quotes, ": ", " #", line breaks or a trailing ":". -#}
 {%- macro component_env(image) -%}
   {%- for comp in images[image].components -%}
-    {%- for field, value in comp.items() if field not in doc_fields %}
-      - {{ (comp.name ~ "_" ~ field) | upper | replace("-", "_") }}=
-      {%- if value is string %}{{ value.format(**comp) }}
-      {%- else %}"{% for item in value %}{{ item.format(**comp) }}{% if not loop.last %} {% endif %}{% endfor %}"
+    {%- for field, value in comp.items() if field not in doc_fields -%}
+      {%- if value is string -%}
+        {%- set text = value.format(**comp) -%}
+      {%- elif value is sequence -%}
+        {%- set items = [] -%}
+        {%- for item in value %}{% set _ = items.append(item.format(**comp)) %}{% endfor -%}
+        {%- set text = items | join(" ") -%}
+      {%- else -%}
+        {{- fail("Quote the value of " ~ field ~ " of component " ~ comp.name ~ " in the vars file, it was read as " ~ value) -}}
+      {%- endif -%}
+      {%- if '"' in text or ": " in text or " #" in text or "\n" in text or text.endswith(":") -%}
+        {{- fail("The value of " ~ field ~ " of component " ~ comp.name ~ " has a double quote, \": \", \" #\", a line break or a trailing \":\", which can't be passed to the Containerfile: " ~ text) -}}
       {%- endif %}
+      - {{ (comp.name ~ "_" ~ field) | upper | replace("-", "_") }}={% if value is string %}{{ text }}{% else %}"{{ text }}"{% endif %}
     {%- endfor -%}
   {%- endfor -%}
 {%- endmacro -%}
 
 {#- Document a component as "<title> <version> (from <where>)", for example
-    "Libfabric 2.1 (from <repo> commit <commit>)". The title, a note that replaces
-    the "from ..." part and show_version: false, which leaves out the version,
-    are read from the component in the vars, unless given as arguments. The
-    note can refer to fields of the component as {field}, e.g. "from {pip_url}". -#}
-{%- macro component(name, label=none, version=none, note=none) -%}
+    "libfabric 2.3.1 (from <repo> commit <commit>)". A note in the vars replaces
+    the "from ..." part and can refer to fields of the component as {field},
+    e.g. "from {pip_url}". -#}
+{%- macro component(name) -%}
   {%- set comp = comps[name] -%}
-  {%- set label = label or comp.title -%}
-  {%- set version = comp.show_version | default(true) if version is none else version -%}
-  {%- set note = note or comp.note | default(none) -%}
-  {{- label }}{% if version and comp.version is defined %} {{ comp.version }}{% endif %} (
-  {%- if note %}{{ note.format(**comp) }}
+  {{- comp.title }}{% if comp.version is defined %} {{ comp.version }}{% endif %} (
+  {%- if comp.note is defined %}{{ comp.note.format(**comp) }}
   {%- elif comp.commit is defined %}from {{ comp.repo }} commit {{ comp.commit }}
-  {%- elif comp.source is defined %}from {{ comp.source }} release tgz for {{ comp.version }}
+  {%- elif comp.source is defined %}from {{ comp.source }} release tgz{% if comp.version is defined %} for {{ comp.version }}{% endif %}
   {%- else %}from {{ comp.repo }}
   {%- endif %})
 {%- endmacro -%}

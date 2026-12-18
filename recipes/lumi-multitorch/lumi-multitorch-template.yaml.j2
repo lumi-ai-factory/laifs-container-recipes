@@ -8,9 +8,6 @@
 {%- set torch_id = 't' ~ comps.torch.version.split('.')[0] ~ comps.torch.version.split('.')[1] -%}
 {%- set software_digest = ubuntu_id ~ rocm_id ~ libfabric_id ~ mpich_id ~ torch_id -%}
 
-{#- Enable rendering the template without build_tag set in the jinja2 context -#}
-{%- set build_tag = build_tag | default('build_tag_placeholder') -%}
-
 {#- Enable straight forward recipe name and target registry changes by using variables -#}
 {%- set recipe_base_name = 'lumi-multitorch' -%}
 {%- set recipe_full_name = recipe_base_name ~ '-' ~ software_digest -%}
@@ -100,7 +97,7 @@ desc: |
   | Image | Builds on | Adds |
   |---|---|---|
   | rocm | Ubuntu {{images.rocm.ubuntu_release}} LTS | ROCm {{comps.rocm.version}} |
-  | libfabric | rocm | libfabric {{comps.libfabric.version}} |
+  | libfabric | rocm | libfabric {{comps.libfabric.version}} and the other HPE Slingshot (SHS) {{comps.libfabric.shs_release}} components |
   | mpich | libfabric | MPICH {{comps.mpich.version}} with GPU support |
   | torch | mpich | PyTorch {{comps.torch.version}} |
   | full | torch | A selection of AI and ML libraries, see [Key software](#key-software) |
@@ -209,9 +206,10 @@ steps:
       **Overview**<br>
       This image builds on top of its base image by adding locally built Ubuntu
       packages to enable xpmem as well as libfabric functionality for HPE's Slingshot
-      interconnect. It serves as a starting point for adding MPI capability to images
-      built on top of it and can be a useful foundation for creating images with
-      custom MPI stacks.
+      interconnect, from Slingshot (SHS) release {{ comps.libfabric.shs_release }}. It
+      serves as a starting point for adding MPI capability to images built on top
+      of it and can be a useful foundation for creating images with custom MPI
+      stacks.
 
       **Details**<br>
       Base image: {{image_build_name("rocm")}}<br>
