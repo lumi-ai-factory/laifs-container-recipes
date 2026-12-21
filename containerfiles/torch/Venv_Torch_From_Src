@@ -162,7 +162,7 @@ RUN set -e; \
     . /opt/venv/bin/activate && \
     #
     pip install \
-      torchvision[device-${TORCH_GPU_ARCH}]==${TORCHVISION_VERSION} \
+      torchvision==${TORCHVISION_VERSION} \
       --index-url ${TORCHVISION_PIP_URL} && \
     pip install \
       torchaudio==${TORCHAUDIO_VERSION} \

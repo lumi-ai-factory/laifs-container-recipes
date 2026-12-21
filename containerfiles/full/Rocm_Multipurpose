@@ -68,8 +68,8 @@ ENV MAX_JOBS=${FULL_MAX_JOBS}
 # xformers turns into errors with -Werror:
 # - deprecated-attributes: HIP attributes on deduction guides in Composable
 #   Kernel headers (flash-attention, xformers)
-# - c++20-extensions: C++20 bit-field initializers in PyTorch 2.13 headers,
-#   which xformers compiles with -std=c++17
+# - c++20-extensions: C++20 bit-field initializers in PyTorch headers (since 2.13),
+#   when compiled with -std=c++17
 ENV CCACHE_DIR=/root/.cache/ccache
 ENV CCACHE_MAXSIZE=20G
 ENV PYTORCH_NVCC="ccache /opt/rocm/bin/hipcc -Wno-deprecated-attributes -Wno-c++20-extensions"
@@ -137,6 +137,8 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     git clone $CAUSAL_CONV1D_REPO ${SRC_DIR}/causal-conv1d; \
     cd ${SRC_DIR}/causal-conv1d; \
     git checkout $CAUSAL_CONV1D_COMMIT; \
+    # PyTorch's headers require C++20 since 2.14, but setup.py asks for C++17
+    sed -i 's/-std=c++17/-std=c++20/g' setup.py; \
     #
     export PYTORCH_ROCM_ARCH_OVERRIDE="${GPU_ARCH}"; \
     export HIP_ARCHITECTURES="${GPU_ARCH}"; \
@@ -168,6 +170,8 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     cd ${SRC_DIR}/xformers; \
     git checkout $XFORMERS_COMMIT; \
     git submodule update --init --recursive; \
+    # PyTorch's headers require C++20 since 2.14, but setup.py asks for C++17
+    sed -i 's/-std=c++17/-std=c++20/g' setup.py; \
     #
     export XFORMERS_CK_FLASH_ATTN=1; \
     export HIP_ARCHITECTURES="${GPU_ARCH}"; \
@@ -204,8 +208,8 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     # Silence the most frequent harmless warnings: ignored hipError_t return
     # values, loops the compiler can't unroll and the missing parentheses in
     # "flag_vec4 = element_count & 3 == 0", a variable that is never used, in
-    # apex's HIP code (hipcc), the C++20 bit-field initializers in PyTorch 2.13
-    # headers (CFLAGS), and deprecated PyTorch APIs used by apex (both).
+    # apex's HIP code (hipcc), the C++20 bit-field initializers in PyTorch
+    # headers since 2.13 (CFLAGS), and deprecated PyTorch APIs used by apex (both).
     # CFLAGS replaces Python's default flags, so it repeats -DNDEBUG from them,
     # which leaves out the assert() checks of the C++ code.
     export PYTORCH_NVCC="${PYTORCH_NVCC} -Wno-unused-value -Wno-pass-failed -Wno-parentheses -Wno-deprecated-declarations"; \
@@ -242,8 +246,9 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     git checkout $VLLM_COMMIT; \
     #
     # Save the transformers and mistral_common versions of vLLM's ROCm tests for
-    # the final stage, as newer ones can break some models
-    grep -E '^(transformers|mistral-common)==' requirements/test/rocm.txt > /wheels/constraints.txt; \
+    # the final stage, as newer ones can break some models. Take only the first
+    # field, as the lines can continue with --hash options.
+    awk '/^(transformers|mistral-common)==/ {print $1}' requirements/test/rocm.txt > /wheels/constraints.txt; \
     test $(wc -l < /wheels/constraints.txt) = 2; \
     #
     export MAKEFLAGS="-j${MAX_JOBS}"; \
@@ -258,9 +263,8 @@ RUN --mount=type=secret,id=github-netrc,target=/root/.netrc,mode=0600 \
     #
     # vLLM bundles triton_kernels (vllm/third_party/triton_kernels) from the
     # ROCm Triton commit pinned in cmake/external_projects/triton_kernels.cmake.
-    # From v0.31.0 on, that is from the Triton 3.8 branch, which imports names
-    # that Triton 3.7.1 doesn't have, e.g. is_hip_gfx1250, and vLLM's MXFP4 MoE
-    # code (gpt-oss) needs its API. The final stage imports it as a check.
+    # It must work with the installed Triton: vLLM's MXFP4 MoE code (gpt-oss)
+    # needs its API. The final stage imports it as a check.
     python setup.py bdist_wheel -v --dist-dir=/wheels; \
     test $(find /wheels -name '*.whl' | wc -l) = 1; \
     #
