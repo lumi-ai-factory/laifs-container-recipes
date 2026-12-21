@@ -33,7 +33,7 @@ images:
 #  ubuntu-rocm
 #
   rocm:
-    template: "rocm/Ubuntu2404_Rocm7"
+    template: "rocm/Ubuntu2404_Rocm7.14"
     ubuntu_release: "24.04"
     ubuntu_tag: "noble-20261214"
     components:
@@ -56,21 +56,19 @@ images:
           - python3-venv
           - wget
           - zstd
-      - name: amdgpu
-        repo: "https://repo.radeon.com/amdgpu"
-        version: "6.4.4"
       - name: rocm
         title: "AMD ROCm"
-        repo: "https://repo.radeon.com/rocm"
-        version: "7.2.4"
-        # Only the kernel files for this GPU architecture are installed
+        repo: "https://repo.amd.com/rocm"
+        # ROCm series: apt installs its latest release, e.g. 7.14.1
+        version: "7.14"
         gpu_arch: *gpu_arch
         apt_packages:
-          - libdrm-amdgpu-dev
-          - rocm-dev
-          - rocm-libs
-          - rocprofiler-compute
-          - rocprofiler-systems
+          # ROCm SDK packages for this version and GPU architecture, with the profilers
+          - amdrocm-core-sdk{version}-{gpu_arch}
+          - amdrocm-hpc-sdk{version}-{gpu_arch}
+          # Needed by ROCm's headers but not a dependency of its packages:
+          # rocm_smi, amd_smi and hsakmt headers include libdrm ones
+          - libdrm-dev
       # Installed after ROCm, so changing these doesn't reinstall ROCm.
       - name: extra
         apt_packages:

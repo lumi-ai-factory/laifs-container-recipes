@@ -54,12 +54,12 @@ torch image's component
   title: "Triton"
   note: "PyTorch's ROCm build, pip package {package}, from {pip_url}"
   package: "triton-rocm"
-  version: "3.7.1"
-  pip_url: "https://download.pytorch.org/whl/rocm7.2/"
+  version: "3.8.0"
+  pip_url: "https://download.pytorch.org/whl/rocm7.14/"
 ```
 
-is listed as "Triton 3.7.1 (PyTorch's ROCm build, pip package triton-rocm,
-from https://download.pytorch.org/whl/rocm7.2/)" and becomes the build ARGs
+is listed as "Triton 3.8.0 (PyTorch's ROCm build, pip package triton-rocm,
+from https://download.pytorch.org/whl/rocm7.14/)" and becomes the build ARGs
 `TRITON_PACKAGE`, `TRITON_VERSION` and `TRITON_PIP_URL`.
 
 Component names must be unique across all images, since the template
@@ -76,20 +76,20 @@ component has the settings of the full image:
 
 The recipe name ends with a **software digest** of the main software
 versions, computed from the vars file, for example
-`lumi-multitorch-u24r72f21m50t213`:
+`lumi-multitorch-u24r714f21m50t214`:
 
 | Part | Meaning |
 |---|---|
 | `u24` | Ubuntu 24.04 |
-| `r72` | ROCm 7.2 |
+| `r714` | ROCm 7.14 |
 | `f21` | libfabric 2.1 |
 | `m50` | MPICH 5.0 |
-| `t213` | PyTorch 2.13 |
+| `t214` | PyTorch 2.14 |
 
 | Name | Example | Used for |
 |---|---|---|
-| Release ID | `lumi-multitorch-u24r72f21m50t213-20261130_120000` | build directory, GitHub release, git tag, release directory on LUMI |
-| Image | `lumi-multitorch-full-u24r72f21m50t213-20261130_120000` | image files in the build directory |
+| Release ID | `lumi-multitorch-u24r714f21m50t214-20261130_120000` | build directory, GitHub release, git tag, release directory on LUMI |
+| Image | `lumi-multitorch-full-u24r714f21m50t214-20261130_120000` | image files in the build directory |
 
 ## Building
 

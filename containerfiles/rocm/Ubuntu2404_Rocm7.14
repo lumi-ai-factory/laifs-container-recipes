@@ -5,6 +5,10 @@ FROM $BASE_IMAGE:$BASE_IMAGE_TAG as base
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# UTF-8 by default, also without a host locale (e.g. docker run). C.UTF-8 is
+# built into glibc. Users can choose another locale with LC_ALL or LC_*.
+ENV LANG=C.UTF-8
+
 # The apt steps below keep downloaded packages and package lists in cache
 # mounts (apt-cache, apt-lists), which persist between builds, so rebuilding
 # ROCm doesn't download it again. The docker-clean config of the Ubuntu image,
@@ -25,12 +29,29 @@ RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
     #
     printf '%s\n' 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/99retries; \
     #
+    # Keep /etc/localtime a regular file after every apt run, as tzdata makes it
+    # a symlink, through which SingularityCE would mount the host's time zone
+    # over the UTC zone file.
+    #
+    printf '%s\n' '#!/bin/sh' \
+      'if [ -L /etc/localtime ]; then cp --remove-destination "$(readlink -f /etc/localtime)" /etc/localtime; fi' \
+      > /usr/local/sbin/localtime-to-file; \
+    chmod 755 /usr/local/sbin/localtime-to-file; \
+    printf '%s\n' 'DPkg::Post-Invoke { "/usr/local/sbin/localtime-to-file"; };' \
+      > /etc/apt/apt.conf.d/99localtime-file; \
+    #
     # Enable man pages with unminimize and install the packages needed
     # before ROCm
     #
     # Keep downloaded packages in the apt cache mount during this step
     mv /etc/apt/apt.conf.d/docker-clean /etc/apt/docker-clean.disabled; \
     apt-get update; \
+    #
+    # Upgrade the packages of the Ubuntu image to their latest versions, e.g.
+    # for security updates released after the image. unminimize also runs
+    # apt-get upgrade on a minimized image, but only as a side effect.
+    apt-get -y upgrade; \
+    #
     yes | unminimize; \
     apt-get -y --no-install-recommends install man locales ${BASE_APT_PACKAGES}; \
     mv /etc/apt/docker-clean.disabled /etc/apt/apt.conf.d/docker-clean
@@ -47,19 +68,26 @@ RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
     #
     set -ue;\
     #
-    # Add ROCm repository
+    # Add ROCm repositories (repo.amd.com)
     #
     # Download and install GPG key
     mkdir --parents --mode=0755 /etc/apt/keyrings; \
-    # ROCm release signing key
-    wget -nv ${ROCM_REPO}/packages-multi-arch/gpg/rocm.gpg -O - \
-      | gpg --dearmor \
-      | tee /etc/apt/keyrings/amdrocm.gpg > /dev/null; \
+    # ROCm release signing key, via a file so that a failed download stops here
+    wget -nv ${ROCM_REPO}/packages-multi-arch/gpg/rocm.gpg -O /tmp/rocm.gpg; \
+    gpg --dearmor --yes -o /etc/apt/keyrings/amdrocm.gpg /tmp/rocm.gpg; \
+    rm /tmp/rocm.gpg; \
     #
     printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] ${ROCM_REPO}/packages-multi-arch/ubuntu2404 stable main\n" \
       | tee /etc/apt/sources.list.d/rocm.list; \
     printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] ${ROCM_REPO}/rvs/packages/deb/ stable main\n" \
       | tee /etc/apt/sources.list.d/rvs.list; \
+    #
+    # Leave out composable_kernel's prebuilt libdevice_*_operations.a: nothing
+    # in the images links them, but CMake projects using the
+    # composable_kernel::device_*_operations targets fail without them.
+    printf '%s\n' \
+      'path-exclude=/opt/rocm*/lib/libdevice_*_operations.a' \
+      > /etc/dpkg/dpkg.cfg.d/rocm-no-ck-instances; \
     #
     # Install ROCm packages
     #
@@ -108,4 +136,4 @@ ENV GIT_TERMINAL_PROMPT=0
 # Newer RCCL 2.30.4's kernel needs about 231 MB of scratch per GCD, which exceeds the runtime's default 140 MiB
 # ENV HSA_NO_SCRATCH_RECLAIM=1 or
 # 256 MiB:
-ENV HSA_SCRATCH_SINGLE_LIMIT=268435456
+# ENV HSA_SCRATCH_SINGLE_LIMIT=268435456
