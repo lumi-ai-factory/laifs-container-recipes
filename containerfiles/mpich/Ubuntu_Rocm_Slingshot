@@ -35,7 +35,9 @@ RUN set -ue; \
     # https://hwloc.readthedocs.io/en/v2.x/doxygen/html/faq.html
     ./configure \
         --with-rocm=/opt/rocm \
-        --enable-rsmi \
+        # ROCm SMI conflict:
+        # https://github.com/HewlettPackard/shs-ccl-docs/blob/main/rccl/rccl_tuning_guide.md#double-free--crash-on-exit-sigabrt-sigfpe
+        --disable-rsmi-rocm \
         --prefix=/usr \
         --libdir /usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH) \
         --disable-opencl \
