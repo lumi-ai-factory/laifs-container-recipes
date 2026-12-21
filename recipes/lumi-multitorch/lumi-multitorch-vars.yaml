@@ -185,7 +185,7 @@ images:
         title: "PyTorch"
         note: "from {repo} tag v{version}"
         repo: "https://github.com/pytorch/pytorch"
-        version: "2.13.0"
+        version: "2.14.0" # The version vLLM v0.35.0 is built against
         gpu_arch: *gpu_arch
         apt_packages:
           - ccache
@@ -196,19 +196,20 @@ images:
           - libopenblas-dev
           - libpng-dev
           - numactl
-      # Triton, TorchAudio and TorchVision from PyTorch's ROCm 7.2 wheel index.
-      # The Triton version is the one PyTorch pins in .ci/docker/triton_version.txt.
+      # Triton, TorchAudio and TorchVision from PyTorch's ROCm 7.14 wheel index.
+      # The Triton version is the one PyTorch pins in .ci/docker/triton_version.txt,
+      # and TorchAudio and TorchVision are the versions vLLM's requirements/cuda.txt pins.
       - name: triton
         title: "Triton"
         note: "PyTorch's ROCm build, pip package {package}, from {pip_url}"
         package: "triton-rocm"
-        version: "3.7.1"
-        pip_url: "https://download.pytorch.org/whl/rocm7.2/"
+        version: "3.8.0"
+        pip_url: "https://download.pytorch.org/whl/rocm7.14/"
       - name: torchaudio
         title: "TorchAudio"
         note: "PyTorch's ROCm build, from {pip_url}"
-        version: "2.11.0"
-        pip_url: "https://download.pytorch.org/whl/rocm7.2/"
+        version: "2.11.1"
+        pip_url: "https://download.pytorch.org/whl/rocm7.14/"
       - name: torchcodec
         title: "TorchCodec"
         note: "PyTorch's CPU build, from {pip_url}"
@@ -217,8 +218,8 @@ images:
       - name: torchvision
         title: "TorchVision"
         note: "PyTorch's ROCm build, from {pip_url}"
-        version: "0.28.0"
-        pip_url: "https://download.pytorch.org/whl/rocm7.2/"
+        version: "0.29.2"
+        pip_url: "https://download.pytorch.org/whl/rocm7.14/"
       # - name: fake-triton
       #   repo: "https://github.com/viahlgre/fake-triton.git"
       #   commit: "d35f4ca"
@@ -302,7 +303,7 @@ images:
       - name: apex
         title: "Apex"
         repo: "https://github.com/ROCm/apex"
-        commit: "86db3b2" # Latest from branch release/1.13.0 (this branch is specifically for Pytorch 2.13.0) as of 2026-12-01
+        commit: "6179d3d" # Latest from branch release/1.14.0 (for PyTorch 2.14) as of 2026-12-21
       - name: causal-conv1d
         title: "Causal Conv1D"
         repo: "https://github.com/Dao-AILab/causal-conv1d"
@@ -329,10 +330,8 @@ images:
       - name: vllm
         title: "vLLM"
         repo: "https://github.com/vllm-project/vllm"
-        # v0.31.0 and later bundle triton_kernels that need Triton 3.8, while
-        # PyTorch 2.13 pins Triton 3.7.1
-        commit: "ced6857"  # Tagged as release "v0.30.0"
-        version: "v0.30.0" # Built against PyTorch 2.13.0
+        commit: "4cc0dd4"  # Tagged as release "v0.35.0" (2026-12-07)
+        version: "v0.35.0" # Built against PyTorch 2.14.0
       - name: xformers
         title: "xFormers"
         repo: "https://github.com/facebookresearch/xformers"
