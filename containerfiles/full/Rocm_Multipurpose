@@ -409,6 +409,10 @@ ENV HF_HUB_DISABLE_TELEMETRY=1
 ENV MLFLOW_DISABLE_TELEMETRY=true
 ENV DO_NOT_TRACK=1
 
+# Skip vLLM's virtual memory management (VMM) on ROCm, as it hangs on LUMI,
+# see the patch for it below
+ENV VLLM_ROCM_DISABLE_VMM=1
+
 ARG VLLM_VERSION
 
 RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-attention \
@@ -449,12 +453,55 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
     pip install vllm[audio]==${VLLM_VERSION}; \
     rm /tmp/constraints.txt; \
     #
+    # ------------------------------------------------------------------------
+    # PATCH: tvm-ffi builds its PyTorch addon with C++17
+    # ------------------------------------------------------------------------
+    # tvm-ffi, in the version vLLM pins, compiles its PyTorch DLPack addon on
+    # first use with -std=c++17, but PyTorch's headers require C++20 since 2.14.
+    # Fixed in tvm-ffi 0.1.13.
+    sed -i 's/c++17/c++20/g' "$(python -c 'import tvm_ffi, os; print(os.path.dirname(tvm_ffi.__file__))')/utils/_build_optional_torch_c_dlpack.py"; \
+    #
+    # ------------------------------------------------------------------------
+    # PATCH: Mooncake's EP module fails to import
+    # ------------------------------------------------------------------------
+    # vLLM requires Mooncake, whose ROCm wheel has no expert-parallel (EP)
+    # extension, only a module that fails to import. Remove that module, so
+    # that vLLM's check for Mooncake EP doesn't log the failure with a
+    # traceback.
+    rm "$(python -c 'import mooncake, os; print(os.path.dirname(mooncake.__file__))')/ep.py"; \
+    #
+    # ------------------------------------------------------------------------
+    #
     # Check that the compiled extensions load
     python -c "import torch, flash_attn_2_cuda, vllm._C_stable_libtorch, vllm.third_party.triton_kernels.target_info"; \
     #
     # Save the installed versions. Later installs use them as constraints, so
     # that they can't change any package installed here.
     pip list --format=freeze > /opt/venv/vllm-constraints.txt
+
+# ----------------------------------------------------------------------------
+# PATCH: vLLM's VMM probe hangs on LUMI
+# ----------------------------------------------------------------------------
+# hipMemSetAccess never returns in vLLM's VMM probe on MI250X with ROCm 7.14.
+# Skip VMM when VLLM_ROCM_DISABLE_VMM is set, as it is above.
+RUN patch -d /opt/venv/lib/python3.12/site-packages -p1 --fuzz=0 --no-backup-if-mismatch <<'EOF'
+--- a/vllm/utils/vmm_driver.py
++++ b/vllm/utils/vmm_driver.py
+@@ -567,4 +567,12 @@
+     Covers WSL2 and non-CUDA/ROCm builds.
+     """
++    # On LUMI (MI250X, gfx90a) with ROCm 7.14, hipMemSetAccess never returns in
++    # the probe below, so vLLM hangs before serving. The image sets this to
++    # skip VMM; vLLM then sizes the KV cache from profiling, as before 0.35.
++    if os.environ.get("VLLM_ROCM_DISABLE_VMM", "0").lower() in ("1", "true"):
++        return (
++            "VLLM_ROCM_DISABLE_VMM is set, as hipMemSetAccess hangs on this "
++            "system"
++        )
+     try:
+         import torch
+EOF
+# ----------------------------------------------------------------------------
 
 #
 # Final image: the other built wheels and the Python packages on top of vllm
