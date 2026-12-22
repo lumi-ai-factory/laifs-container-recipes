@@ -63,8 +63,8 @@ images:
           - wget
           - zstd
       - name: amdgpu
-        repo: "https://repo.radeon.com/amdgpu"
-        version: "6.4.4"
+        repo: "https://repo.radeon.com/graphics"
+        version: "7.2.4"
       - name: rocm
         title: "AMD ROCm"
         repo: "https://repo.radeon.com/rocm"
