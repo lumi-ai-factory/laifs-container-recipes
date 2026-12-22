@@ -196,15 +196,17 @@ images:
           - libopenblas-dev
           - libpng-dev
           - numactl
-      # Triton, TorchAudio and TorchVision from PyTorch's ROCm 7.14 wheel index.
-      # The Triton version is the one PyTorch pins in .ci/docker/triton_version.txt,
-      # and TorchAudio and TorchVision are the versions vLLM's requirements/cuda.txt pins.
+      # Triton from AMD's wheel index: PyTorch's triton-rocm exports its LLVM symbols,
+      # which clash with ROCm 7.14's shared libLLVM once vLLM loads libtorch_cpu.so
+      # with RTLD_GLOBAL (segfault on import). The version is the one PyTorch pins
+      # in .ci/docker/triton_version.txt.
       - name: triton
         title: "Triton"
-        note: "PyTorch's ROCm build, pip package {package}, from {pip_url}"
-        package: "triton-rocm"
+        note: "AMD's ROCm build, from {pip_url}"
+        package: "triton"
         version: "3.8.0"
-        pip_url: "https://download.pytorch.org/whl/rocm7.14/"
+        pip_url: "https://repo.amd.com/rocm/whl-multi-arch/"
+      # TorchAudio and TorchVision from PyTorch's ROCm 7.14 wheel index
       - name: torchaudio
         title: "TorchAudio"
         note: "PyTorch's ROCm build, from {pip_url}"
