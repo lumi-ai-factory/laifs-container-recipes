@@ -65,6 +65,7 @@ its build directory, such as the lumi-multitorch post-build script.
 | **Maintenance** | |
 | `create-github-login` | Saves a GitHub token for the builds |
 | `podman-cache-stats` | Shows the size of the build cache |
+| `podman-remove-images` | Removes the Podman images of builds by build tag |
 | `clean-build-cache` | Removes the Podman and Apptainer caches |
 
 ## Dependencies

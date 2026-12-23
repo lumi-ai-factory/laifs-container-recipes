@@ -1,0 +1,197 @@
+#!/bin/bash
+#
+# Remove the Podman images of the builds with the given build tag, e.g. to
+# free disk space once the images are released or no longer needed.
+#
+# Usage: scripts/podman-remove-images [-n] [-y] [-c] <build tag>
+#
+#   <build tag>       start of YYYYMMDD_HHMMSS, with at least one digit and
+#                     the wildcards * and ?, quoted: e.g. 20261127, '202611*'
+#   -n, --dry-run     show what would be removed, without removing anything
+#   -y, --yes         don't ask for confirmation
+#   -c, --containers  first remove the build containers created by the end
+#                     of the build tag's day, or of the newest matching build
+#
+# Removes the images and build stages tagged with the build tag, with their
+# latest tags. Images that another tag keeps, e.g. of a later build that
+# reused them, only lose the matching tags. Images that containers use are
+# kept as they are.
+#
+# -c removes only Buildah's working containers (podman ps -a --external),
+# and only those created before any running build started.
+
+usage() {
+    echo "Usage: scripts/podman-remove-images [-n|--dry-run] [-y|--yes] [-c|--containers] <build tag, e.g. 20261127 or '202611*'>" >&2
+    exit 1
+}
+
+main() {
+    set -euo pipefail
+
+    local dry_run="" yes="" containers="" pattern=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -n|--dry-run) dry_run=1 ;;
+            -y|--yes) yes=1 ;;
+            -c|--containers) containers=1 ;;
+            -*) usage ;;
+            *) [ -z "$pattern" ] || usage; pattern="$1" ;;
+        esac
+        shift
+    done
+
+    [ -n "$pattern" ] || usage
+    if ! [[ "$pattern" =~ ^[0-9_*?]+$ && "$pattern" =~ [0-9] ]]; then
+        echo "Error: build tag must have only digits, _, * and ?, and at least one digit, e.g. 20261127 or '202611*'" >&2
+        exit 1
+    fi
+    if [[ "$pattern" =~ ^[0-9]{8} ]] && ! date -d "${pattern:0:8}" >/dev/null 2>&1; then
+        echo "Error: build tag starts with an invalid date: ${pattern:0:8}" >&2
+        exit 1
+    fi
+
+    # The pattern as a regular expression for jq. Without $ at the end, it
+    # matches the start of the build tags.
+    local regex shown="${pattern%"*"}*"
+    regex="^$(sed -e 's/\*/.*/g' -e 's/?/./g' <<< "$pattern")"
+
+    local images
+    images=$(podman images --format json)
+
+    # Remove the build containers created before this time (seconds since
+    # the epoch), none without -c
+    local cutoff=0
+    if [ -n "$containers" ]; then
+        local day
+        if [[ "$pattern" =~ ^[0-9]{8} ]]; then
+            day=${pattern:0:8}
+        else
+            day=$(jq -r --arg re "$regex" '[.[] | .Names // [] | .[] | split(":") | last
+                | select(test("^[0-9]{8}_[0-9]{6}$") and test($re)) | .[:8]] | max // empty' <<< "$images")
+        fi
+        if [ -z "$day" ]; then
+            echo "Error: -c needs a build tag that starts with a date (YYYYMMDD) or matches builds" >&2
+            exit 1
+        fi
+        cutoff=$(container_cutoff "$day")
+    fi
+
+    local plan
+    plan=$(plan_removal "$regex" "$cutoff" <<< "$images")
+
+    if [ -n "$containers" ]; then
+        echo "Build containers created before $(date -d "@$cutoff" '+%Y-%m-%d %H:%M'):"
+        jq -r 'if .containers == [] then "    none"
+            else .containers[] | "    \(.id)  remove  \(.name)" end' <<< "$plan"
+        echo
+    fi
+
+    if jq -e '.images == []' <<< "$plan" >/dev/null; then
+        echo "No images with build tag $shown"
+    else
+        echo "Images with build tag $shown:"
+        jq -r '(.images[] | .id as $id | .lines | to_entries[]
+                | "    \(if .key == 0 then $id else " " * 12 end)  \(.value[0] | . + " " * (6 - length))  \(.value[1])"),
+            (if any(.images[]; .remove == []) then
+                "\nImages in use are kept. Remove their containers first, e.g. with"
+                + "\npodman rm <container> or -c, unless a build is running."
+             else empty end)' <<< "$plan"
+    fi
+    echo
+
+    # Removing one of an image's names only untags the image, and removing
+    # its last name removes it
+    local ids names
+    mapfile -t ids < <(jq -r '.containers[].id' <<< "$plan")
+    mapfile -t names < <(jq -r '.images[].remove[]' <<< "$plan")
+    if [ ${#ids[@]} = 0 ] && [ ${#names[@]} = 0 ]; then
+        echo "Nothing to remove"
+        exit 1
+    fi
+    if [ -n "$dry_run" ]; then
+        echo "Dry run, nothing removed"
+        exit 0
+    fi
+    if [ -z "$yes" ]; then
+        read -rp "Remove the above? [y/N] " answer
+        [[ "$answer" == [yY] ]] || { echo "Nothing removed"; exit 1; }
+    fi
+
+    local failed=""
+    if [ ${#ids[@]} -gt 0 ]; then
+        # --force, as builds that fail can leave their containers mounted.
+        # These are older than any running build, so nothing uses the mounts.
+        echo "Removing build containers"
+        podman rm --force "${ids[@]}" >/dev/null || failed=1
+    fi
+
+    # One call for all: after an error, podman rmi goes on with the others.
+    # It also removes the untagged parent images of the removed ones and
+    # reports an error for those that a container uses, e.g. one left behind
+    # by a failed build. Those don't matter here, so check the names instead
+    # of the exit status.
+    if [ ${#names[@]} -gt 0 ]; then
+        local status=0 left
+        podman rmi "${names[@]}" || status=$?
+        left=$(podman images --format '{{.Repository}}:{{.Tag}}' | grep -Fx -f <(printf '%s\n' "${names[@]}") || true)
+        if [ -n "$left" ]; then
+            echo
+            echo "Error: not removed:" >&2
+            echo "$left" | sed 's/^/    /' >&2
+            failed=1
+        elif [ "$status" != 0 ]; then
+            echo
+            echo "All of the above were removed. The errors are about untagged parent"
+            echo "images that build containers use, see -c."
+        fi
+    fi
+
+    echo
+    podman system df
+    [ -z "$failed" ]
+}
+
+# Print the end of the date $1 (YYYYMMDD), or the start of the oldest
+# running build if earlier, in seconds since the epoch
+container_cutoff() {
+    local cutoff pid age
+    cutoff=$(date -d "$1 + 1 day" +%s)
+    # Same match as in clean-build-cache
+    for pid in $(pgrep -u "$(id -u)" -f \
+        '^([^ ]*/)?(podman|buildah) build( |$)|^([^ ]*/)?bash ([^ ]*/)?build-images build( |$)' || true); do
+        age=$(ps -o etimes= -p "$pid") || continue
+        cutoff=$(( cutoff < $(date +%s) - age ? cutoff : $(date +%s) - age ))
+    done
+    echo "$cutoff"
+}
+
+# Print the plan as JSON: the build containers created before $2 (0 for
+# none), and the images on stdin (podman images JSON) with build tags that
+# match the regular expression $1, with the names to remove and lines to show
+plan_removal() {
+    jq --arg re "$1" --argjson cutoff "$2" \
+        --argjson containers "$(podman ps -a --external --format json)" '
+        # Build containers (external ones, of Buildah) to remove
+        ($containers | map(select(.State == "storage" and .Created < $cutoff)
+            | {id: .Id[:12], name: .Names[0]}) | sort_by(.name)) as $removed
+        # Short image ID -> names of the containers that use the image
+        | (reduce ($containers[] | select(.Id[:12] | IN($removed[].id) | not)) as $c
+            ({}; .[$c.ImageID[:12]] += [$c.Names[0]])) as $used
+        # Podman lists an image once per tag, so take each image once
+        | [.[] | select(.Names) | .Names |= sort] | unique_by(.Id)
+        | map(.Id[:12] as $id
+            | (.Names | map(select(split(":") | last
+                | test("^[0-9]{8}_[0-9]{6}$") and test($re)))) as $match
+            | select($match != [])
+            | (.Names - $match | map(select(endswith(":latest") | not))) as $others
+            | {id: $id} + if $used[$id] then
+                  {remove: [], lines: ($match | map(["in use", .])) + ($used[$id] | map(["by", .]))}
+              elif $others == [] then
+                  {remove: .Names, lines: (.Names | map(["remove", .]))}
+              else
+                  {remove: $match, lines: ($match | map(["untag", .])) + ($others | map(["keep", .]))}
+              end)
+        | {containers: $removed, images: sort_by(.lines[0][1])}'
+}
+
+main "$@"
