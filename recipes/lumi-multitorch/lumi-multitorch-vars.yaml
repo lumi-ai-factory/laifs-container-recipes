@@ -33,7 +33,7 @@ images:
 #  ubuntu-rocm
 #
   rocm:
-    template: "rocm/Ubuntu2404_Rocm7.14"
+    template: "rocm/Ubuntu2604_Rocm7.14"
     ubuntu_release: "26.04"
     ubuntu_tag: "resolute-20261123"
     components:
