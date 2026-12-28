@@ -77,7 +77,9 @@ RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
     gpg --dearmor --yes -o /etc/apt/keyrings/amdrocm.gpg /tmp/rocm.gpg; \
     rm /tmp/rocm.gpg; \
     #
-    printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] ${ROCM_REPO}/packages-multi-arch/ubuntu2404 stable main\n" \
+    # Packages for the image's Ubuntu release, e.g. ubuntu2604 for 26.04
+    UBUNTU_DIR="ubuntu$(. /etc/os-release && echo "$VERSION_ID" | tr -d .)"; \
+    printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] ${ROCM_REPO}/packages-multi-arch/${UBUNTU_DIR} stable main\n" \
       | tee /etc/apt/sources.list.d/rocm.list; \
     printf "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] ${ROCM_REPO}/rvs/packages/deb/ stable main\n" \
       | tee /etc/apt/sources.list.d/rvs.list; \

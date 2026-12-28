@@ -34,8 +34,8 @@ images:
 #
   rocm:
     template: "rocm/Ubuntu2404_Rocm7.14"
-    ubuntu_release: "24.04"
-    ubuntu_tag: "noble-20261214"
+    ubuntu_release: "26.04"
+    ubuntu_tag: "resolute-20261123"
     components:
       # Installed before ROCm: needed for adding the ROCm repository and as
       # the build and runtime base. Changing this list reinstalls ROCm.
@@ -159,7 +159,7 @@ images:
         # Runtime libraries of hwloc and its PCI plugin
         apt_packages:
           - libpciaccess0
-          - libxml2
+          - libxml2-16
       - name: mpich
         title: "MPICH"
         source: "http://www.mpich.org/static/downloads"

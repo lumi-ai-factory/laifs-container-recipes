@@ -178,4 +178,4 @@ ENV TORCH_NCCL_HIGH_PRIORITY=1
 
 ENV VIRTUAL_ENV="/opt/venv"
 ENV PATH="/opt/venv/bin:$PATH"
-ENV PYTHONPATH="/opt/venv/lib/python3.12/site-packages"
+ENV PYTHONPATH="/opt/venv/lib/python3.14/site-packages"

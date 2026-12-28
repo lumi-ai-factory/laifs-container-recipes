@@ -484,7 +484,7 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
 # ----------------------------------------------------------------------------
 # hipMemSetAccess never returns in vLLM's VMM probe on MI250X with ROCm 7.14.
 # Skip VMM when VLLM_ROCM_DISABLE_VMM is set, as it is above.
-RUN patch -d /opt/venv/lib/python3.12/site-packages -p1 --fuzz=0 --no-backup-if-mismatch <<'EOF'
+RUN patch -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" -p1 --fuzz=0 --no-backup-if-mismatch <<'EOF'
 --- a/vllm/utils/vmm_driver.py
 +++ b/vllm/utils/vmm_driver.py
 @@ -567,4 +567,12 @@
@@ -527,7 +527,7 @@ RUN --mount=type=bind,from=causal-conv1d,source=/wheels,target=/wheels/causal-co
       /wheels/megatron-lm/*.whl; \
     #
     # Fix python -c "from megatron.core.datasets.utils import compile_helpers; compile_helpers()"
-    DIR=/opt/venv/lib/python3.12/site-packages/megatron/core/datasets; \
+    DIR="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/megatron/core/datasets"; \
     printf 'all:\n\t@ls helpers_cpp*.so >/dev/null 2>&1 || { echo "helpers_cpp .so missing" >&2; exit 1; }\n' > "$DIR/Makefile";
 
 ARG BUILD_PIP_PACKAGES
