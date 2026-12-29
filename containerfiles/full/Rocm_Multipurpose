@@ -470,7 +470,7 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
 # ----------------------------------------------------------------------------
 # hipMemSetAccess never returns in vLLM's VMM probe on MI250X with ROCm 7.14.
 # Skip VMM when VLLM_ROCM_DISABLE_VMM is set, as it is above.
-RUN patch -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" -p1 --fuzz=0 --no-backup-if-mismatch <<'EOF'
+RUN cd /opt/venv/lib/python3.*/site-packages && patch -p1 --fuzz=0 --no-backup-if-mismatch <<'EOF'
 --- a/vllm/utils/vmm_driver.py
 +++ b/vllm/utils/vmm_driver.py
 @@ -630,4 +630,12 @@
