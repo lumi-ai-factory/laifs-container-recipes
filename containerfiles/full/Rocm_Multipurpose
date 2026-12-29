@@ -470,23 +470,12 @@ RUN --mount=type=bind,from=flash-attention,source=/wheels,target=/wheels/flash-a
 # ----------------------------------------------------------------------------
 # hipMemSetAccess never returns in vLLM's VMM probe on MI250X with ROCm 7.14.
 # Skip VMM when VLLM_ROCM_DISABLE_VMM is set, as it is above.
-RUN cd /opt/venv/lib/python3.*/site-packages && patch -p1 --fuzz=0 --no-backup-if-mismatch <<'EOF'
---- a/vllm/utils/vmm_driver.py
-+++ b/vllm/utils/vmm_driver.py
-@@ -630,4 +630,12 @@
-     Covers WSL2 and non-CUDA/ROCm/XPU builds.
-     """
-+    # On LUMI (MI250X, gfx90a) with ROCm 7.14, hipMemSetAccess never returns in
-+    # the probe below, so vLLM hangs before serving. The image sets this to
-+    # skip VMM; vLLM then sizes the KV cache from profiling, as before 0.35.
-+    if os.environ.get("VLLM_ROCM_DISABLE_VMM", "0").lower() in ("1", "true"):
-+        return (
-+            "VLLM_ROCM_DISABLE_VMM is set, as hipMemSetAccess hangs on this "
-+            "system"
-+        )
-     try:
-         import torch
-EOF
+# The patch is a file, not a heredoc, as Ubuntu 24.04's Podman doesn't
+# support heredocs.
+COPY containerfiles/full/patches/vllm-vmm-probe.patch /tmp/
+RUN patch -d /opt/venv/lib/python3.14/site-packages -p1 --fuzz=0 --no-backup-if-mismatch \
+      < /tmp/vllm-vmm-probe.patch && \
+    rm /tmp/vllm-vmm-probe.patch
 # ----------------------------------------------------------------------------
 
 #
@@ -513,7 +502,7 @@ RUN --mount=type=bind,from=causal-conv1d,source=/wheels,target=/wheels/causal-co
       /wheels/megatron-lm/*.whl; \
     #
     # Fix python -c "from megatron.core.datasets.utils import compile_helpers; compile_helpers()"
-    DIR="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/megatron/core/datasets"; \
+    DIR=/opt/venv/lib/python3.14/site-packages/megatron/core/datasets; \
     printf 'all:\n\t@ls helpers_cpp*.so >/dev/null 2>&1 || { echo "helpers_cpp .so missing" >&2; exit 1; }\n' > "$DIR/Makefile";
 
 ARG BUILD_PIP_PACKAGES

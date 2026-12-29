@@ -1,1 +1,3 @@
 *
+# Files the Containerfiles copy into the images
+!containerfiles/full/patches/

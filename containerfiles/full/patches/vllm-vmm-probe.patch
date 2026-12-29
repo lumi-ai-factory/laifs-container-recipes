@@ -1,0 +1,15 @@
+--- a/vllm/utils/vmm_driver.py
++++ b/vllm/utils/vmm_driver.py
+@@ -630,4 +630,12 @@
+     Covers WSL2 and non-CUDA/ROCm/XPU builds.
+     """
++    # On LUMI (MI250X, gfx90a) with ROCm 7.14, hipMemSetAccess never returns in
++    # the probe below, so vLLM hangs before serving. The image sets this to
++    # skip VMM; vLLM then sizes the KV cache from profiling, as before 0.35.
++    if os.environ.get("VLLM_ROCM_DISABLE_VMM", "0").lower() in ("1", "true"):
++        return (
++            "VLLM_ROCM_DISABLE_VMM is set, as hipMemSetAccess hangs on this "
++            "system"
++        )
+     try:
+         import torch
