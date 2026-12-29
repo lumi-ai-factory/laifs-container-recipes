@@ -19,7 +19,7 @@
 
 set -euo pipefail
 
-GRYPE_IMAGE="${GRYPE_IMAGE:-docker.io/anchore/grype:v0.122.1}"
+GRYPE_IMAGE="${GRYPE_IMAGE:-docker.io/anchore/grype:v0.124.0}"
 TRIVY_IMAGE="${TRIVY_IMAGE:-docker.io/aquasec/trivy:0.77.0}"
 
 usage() {
