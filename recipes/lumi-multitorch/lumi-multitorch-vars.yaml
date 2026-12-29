@@ -332,8 +332,8 @@ images:
       - name: vllm
         title: "vLLM"
         repo: "https://github.com/vllm-project/vllm"
-        commit: "4cc0dd4"  # Tagged as release "v0.35.0" (2026-12-07)
-        version: "v0.35.0" # Built against PyTorch 2.14.0
+        commit: "770a0d5"  # Tagged as release "v0.36.0" (2026-12-25)
+        version: "v0.36.0" # Built against PyTorch 2.14.0
       - name: xformers
         title: "xFormers"
         repo: "https://github.com/facebookresearch/xformers"
