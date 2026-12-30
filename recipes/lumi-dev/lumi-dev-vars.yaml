@@ -47,7 +47,7 @@ images:
       - name: sglang
         title: "SGLang"
         repo: "https://github.com/sgl-project/sglang.git"
-        version: "v0.5.22"
+        version: "v0.5.23"
         gpu_arch: *gpu_arch
         # Parallel compile jobs of the kernel build, empty for one per CPU
         # core. Lower it if the build runs out of memory.
