@@ -18,10 +18,10 @@
 gpu_arch: &gpu_arch "gfx90a"
 #
 # HPE Slingshot (SHS) release of the libfabric image's SHS components, used
-# below as "shs_release: *shs_release". Based on LUMI's SHS until the Jan 2027
+# below as "shs_release: *shs_release". Based on LUMI's SHS since the Jan 2027
 # maintenance break.
 #
-shs_release: &shs_release "12.0.2"
+shs_release: &shs_release "14.0.1"
 #
 # Registry the images are pushed to by the release script:
 # <release_registry_host>/<release_registry_namespace>/lumi-multitorch:<tag>
@@ -112,10 +112,7 @@ images:
 # The HPE Slingshot (SHS) components are from the SHS release "shs_release",
 # with the commit of its release/shs-<shs_release> tag. Their Ubuntu version is
 # <version>-SHS<shs_release>[-<commit>], with the version read from the repo's
-# RPM spec file.
-#
-# libfabric is upstream 2.1, as HPE's fork in SHS 12.0.2 is 1.22.0. Its Ubuntu
-# version is <version>-<commit>, with the version checked against AC_INIT.
+# RPM spec file, or for libfabric given here and checked against its AC_INIT.
 #
   libfabric:
     template: "libfabric/Ubuntu_Rocm_Slingshot"
@@ -131,22 +128,23 @@ images:
       - name: cxi-headers
         title: "CXI headers"
         repo: "https://github.com/HewlettPackard/shs-cxi-driver"
-        commit: "27f7be5"
+        commit: "bb11c85"
         shs_release: *shs_release
       - name: kdreg2-headers
         repo: "https://github.com/HewlettPackard/shs-kdreg2"
-        commit: "746483b"
+        commit: "2e1e777"
         shs_release: *shs_release
       - name: libcxi
         title: "libcxi"
         repo: "https://github.com/HewlettPackard/shs-libcxi"
-        commit: "30fa2dd"
+        commit: "136a213"
         shs_release: *shs_release
       - name: libfabric
         title: "libfabric"
-        repo: "https://github.com/ofiwg/libfabric"
-        commit: "78d6e03"
-        version: "2.1.0" # From AC_INIT in configure.ac at this commit, used in the image tag
+        repo: "https://github.com/HewlettPackard/shs-libfabric"
+        commit: "69137ab"
+        shs_release: *shs_release
+        version: "2.3.1" # From AC_INIT in configure.ac at this commit, used in the image tag
       - name: xpmem
         title: "xpmem"
         repo: "https://github.com/hpc/xpmem"
